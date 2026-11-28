@@ -1,3 +1,17 @@
+## What's New in Notes by Bai v2.7.1
+
+### 1. High-Res Small-Text School Calendar & GEC Photo Reader
+- **Auto High-Res Tiling & Ink Contrast Boost**: Tall or wide Academic Calendar and GEC Schedule photos are now automatically sliced into overlapping high-res strips with adaptive contrast enhancement before Vision OCR so tiny dates and exam ranges aren't downsampled into blur.
+- **2-Stage OCR + Truncated-JSON Recovery**: Long multi-semester photos use per-strip verbatim OCR transcription paired with offline/AI date structuring and truncated-JSON recovery so partial long responses never fail cleanly.
+- **Multi-Photo & Scanned PDF Upload**: Select multiple zoomed screenshots at once (`Upload Photo(s)` / `Upload Image(s)`), plus automatic Canvas page rendering for image-only scanned PDFs.
+
+### 2. Announcements Mobile Polish & Link Import Messaging
+- Wrapped long URLs cleanly inside `.ann-card-body` with zero horizontal card overflow, made course filter chips crisp single-line horizontally scrollable pills, prevented header title truncation at `390px`, and added direct Web `fetch()` + clearer CORS messaging for external public PDF links.
+
+> **Update Note**: Install `Notes-by-Bai.apk` directly over your current version (do not uninstall).
+
+---
+
 ## What's New in Notes by Bai v2.7.0
 
 ### 1. Tactile Study Desk UI/UX Redesign (100% Feature Parity)

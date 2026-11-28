@@ -13,6 +13,12 @@
 import { db, localDateKey } from '../store/db';
 import { aiText, aiVision } from './aiCore';
 import { extractDocument } from './docImporter';
+import {
+  prepareHighResOcrTiles,
+  renderScannedPdfToDataUrls,
+  recoverTruncatedJsonEvents,
+  dedupeOcrLines,
+} from './imageTileOcr';
 
 const MONTH_MAP = {
   january: 1, jan: 1,
@@ -634,58 +640,100 @@ export function applyCalendarDiffSelection(currentEvents = [], diff) {
   return out.sort((a, b) => a.startDate.localeCompare(b.startDate));
 }
 
-function safeParseJsonObject(raw) {
-  const clean = String(raw || '')
-    .replace(/^```json\s*/i, '')
-    .replace(/^```\s*/i, '')
-    .replace(/\s*```$/i, '')
-    .trim();
-  const first = clean.indexOf('{');
-  const last = clean.lastIndexOf('}');
-  if (first === -1 || last === -1) return null;
-  try {
-    return JSON.parse(clean.slice(first, last + 1));
-  } catch {
-    return null;
+function safeParseJsonObject(raw, arrayKey = 'events') {
+  return recoverTruncatedJsonEvents(raw, arrayKey);
+}
+
+function readImageAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Could not read calendar image'));
+    reader.readAsDataURL(file);
+  });
+}
+
+function mergeParsedCalendarEvents(primary = [], secondary = []) {
+  const seen = new Set(primary.map(e => e.eventKey));
+  const merged = [...primary];
+  for (const ev of secondary) {
+    if (ev && !seen.has(ev.eventKey)) {
+      seen.add(ev.eventKey);
+      merged.push(ev);
+    }
   }
+  return merged.sort((a, b) => a.startDate.localeCompare(b.startDate));
 }
 
 /**
  * Extract a structured School Calendar or Mid-Semester Revision Patch from
- * an uploaded image, PDF/DOCX/TXT file, or pasted memo text.
+ * uploaded image(s), PDF/DOCX/TXT file (including scanned PDFs), or pasted memo text.
  */
 export async function extractSchoolCalendarFromInput({
   file = null,
+  files = [],
   imageDataUrl = '',
+  imageDataUrls = [],
   text = '',
   mode = 'new',
   existingCalendar = null,
+  onStatus = null,
 }) {
   let docText = String(text || '').trim();
-  let finalImageUrl = imageDataUrl || '';
-
-  if (file) {
-    const isImage =
-      file.type?.startsWith('image/') || /\.(png|jpe?g|webp|heic)$/i.test(file.name || '');
-    if (isImage && !finalImageUrl) {
-      finalImageUrl = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result || ''));
-        reader.onerror = () => reject(new Error('Could not read calendar image'));
-        reader.readAsDataURL(file);
-      });
-    } else if (!isImage) {
-      const imp = await extractDocument(file);
-      docText = [docText, imp?.rawMarkdown || imp?.text || ''].filter(Boolean).join('\n\n');
+  const rawImageUrls = [];
+  if (imageDataUrl) rawImageUrls.push(imageDataUrl);
+  if (Array.isArray(imageDataUrls)) {
+    for (const u of imageDataUrls) {
+      if (u) rawImageUrls.push(u);
     }
   }
 
-  // Case A: Image upload -> Vision AI extraction
-  if (finalImageUrl) {
-    const baseYearHint = existingCalendar?.academicYear || `${new Date().getFullYear()}-${new Date().getFullYear() + 1}`;
-    const sys =
-      'You extract official university academic calendars accurately into JSON. Return ONLY valid JSON (no markdown fences).';
-    const userPrompt = `Read this official school academic calendar carefully (including header AY e.g. ${baseYearHint}, ALL terms like First Semester, Second Semester, Summer, Enrollment Schedule, Holidays, and Exam periods).
+  const inputFiles = [
+    ...(Array.isArray(files) ? files : []),
+    ...(file ? [file] : []),
+  ].filter(Boolean);
+
+  for (const f of inputFiles) {
+    const isImage =
+      f.type?.startsWith('image/') || /\.(png|jpe?g|webp|heic)$/i.test(f.name || '');
+    if (isImage) {
+      rawImageUrls.push(await readImageAsDataUrl(f));
+    } else {
+      onStatus?.(`Extracting ${f.name || 'document'}…`);
+      const imp = await extractDocument(f).catch(() => null);
+      const extracted = String(imp?.rawMarkdown || imp?.text || '').trim();
+      if (extracted.length >= 40) {
+        docText = [docText, extracted].filter(Boolean).join('\n\n');
+      } else if (/\.pdf$/i.test(f.name || '') || f.type === 'application/pdf') {
+        onStatus?.('Scanned PDF detected — rendering pages for Vision OCR…');
+        const pageImgs = await renderScannedPdfToDataUrls(f, { maxPages: 4, scale: 2.0 });
+        rawImageUrls.push(...pageImgs);
+      } else if (extracted) {
+        docText = [docText, extracted].filter(Boolean).join('\n\n');
+      }
+    }
+  }
+
+  // Case A: Image upload(s) or scanned PDF -> Auto High-Res Tiling + Contrast Boost + Vision AI
+  if (rawImageUrls.length > 0) {
+    const baseYearHint =
+      existingCalendar?.academicYear || `${new Date().getFullYear()}-${new Date().getFullYear() + 1}`;
+    onStatus?.(
+      rawImageUrls.length > 1
+        ? `Enhancing ${rawImageUrls.length} calendar pages…`
+        : 'Enhancing & slicing calendar image…'
+    );
+
+    const tileGroups = await Promise.all(
+      rawImageUrls.map(url => prepareHighResOcrTiles(url, { enhance: true, maxTileDim: 1800 }))
+    );
+    const allTiles = tileGroups.flat();
+
+    if (allTiles.length === 1) {
+      onStatus?.('Reading calendar dates…');
+      const sys =
+        'You extract official university academic calendars accurately into JSON. Return ONLY valid JSON (no markdown fences).';
+      const userPrompt = `Read EVERY row of this official school academic calendar carefully — even small text (header AY e.g. ${baseYearHint}, Enrollment Schedule, First Semester, Second Semester, Summer, Holidays, and Exam periods).
 Critical rules:
 1. If event lines omit the year (e.g. "November 23" or "January 4"), infer the year from the Academic Year header (Jul-Dec -> start year, Jan-Jun -> end year).
 2. Convert cross-month ranges like "Oct 29-Nov 7" into exact YYYY-MM-DD startDate and endDate.
@@ -702,31 +750,76 @@ Return JSON schema:
     { "term": "first", "title": "...", "startDate": "2026-07-08", "endDate": "2026-07-08", "kind": "milestone", "audience": "all" }
   ]
 }`;
-    const raw = await aiVision({
-      system: sys,
-      user: userPrompt,
-      imageDataUrl: finalImageUrl,
-      maxTokens: 3200,
-    });
-    const json = safeParseJsonObject(raw);
-    if (!json || !Array.isArray(json.events) || json.events.length === 0) {
-      throw new Error('Could not extract calendar events from this image. Try a clearer photo or paste text.');
+      const raw = await aiVision({
+        system: sys,
+        user: userPrompt,
+        imageDataUrl: allTiles[0].dataUrl,
+        maxTokens: 4096,
+      });
+      const json = safeParseJsonObject(raw, 'events');
+      if (json && Array.isArray(json.events) && json.events.length > 0) {
+        const span = detectAcademicYearSpan(`${json.academicYear || ''} ${baseYearHint}`);
+        const startYear = Number(json.startYear) || span.startYear;
+        const endYear = Number(json.endYear) || span.endYear;
+        const events = json.events
+          .map(ev => normalizeEventObject(ev, { startYear, endYear }))
+          .filter(Boolean);
+        if (events.length > 0) {
+          return {
+            isPartialPatch: false,
+            schoolName: json.schoolName || existingCalendar?.schoolName || 'School Calendar',
+            academicYear: json.academicYear || span.academicYear,
+            startYear,
+            endYear,
+            events,
+            patches: [],
+          };
+        }
+      }
+
+      // Single-tile recovery if Vision AI returned plain calendar text instead of JSON
+      const plainParsed = parseSchoolCalendarText(raw);
+      if (plainParsed.events.length >= 2) {
+        return { isPartialPatch: false, ...plainParsed, patches: [] };
+      }
+
+      // Stage 2 fallback: plain-text verbatim transcription -> combined parser
+      onStatus?.('Retrying with zoomed verbatim OCR…');
+      const verbatim = await aiVision({
+        system:
+          'Transcribe EVERY visible text line from this calendar section verbatim. Preserve semester headings, dates, ranges, and event names cleanly, one item per line.',
+        user: `Transcribe ALL text, Academic Year headers, semester headings, and EVERY date/event row visible in this calendar image accurately. Output plain text lines only.`,
+        imageDataUrl: allTiles[0].dataUrl,
+        maxTokens: 2800,
+      });
+      docText = [docText, verbatim].filter(Boolean).join('\n');
+    } else {
+      // Multi-tile / Multi-photo 2-Stage Pipeline: crisp per-strip verbatim OCR -> offline + JSON merge
+      const stripTexts = [];
+      for (let i = 0; i < allTiles.length; i++) {
+        onStatus?.(`Reading calendar section ${i + 1} of ${allTiles.length}…`);
+        const verbatim = await aiVision({
+          system:
+            'You perform high-precision verbatim OCR on cropped sections of an official university academic calendar. Output ONLY plain text lines — do NOT summarize or skip small rows.',
+          user: `Section ${i + 1}/${allTiles.length} (${allTiles[i].label}, AY hint ${baseYearHint}):
+Transcribe EVERY header, Academic Year line, Semester heading (First Semester / Second Semester / Summer / Enrollment), date or date range, and event title exactly as printed, one row per line.`,
+          imageDataUrl: allTiles[i].dataUrl,
+          maxTokens: 2400,
+        }).catch(() => '');
+        if (verbatim?.trim()) stripTexts.push(verbatim.trim());
+      }
+      const mergedOcr = dedupeOcrLines(stripTexts);
+      if (mergedOcr) {
+        docText = [docText, mergedOcr].filter(Boolean).join('\n');
+      }
     }
-    const span = detectAcademicYearSpan(`${json.academicYear || ''} ${baseYearHint}`);
-    const startYear = Number(json.startYear) || span.startYear;
-    const endYear = Number(json.endYear) || span.endYear;
-    const events = json.events
-      .map(ev => normalizeEventObject(ev, { startYear, endYear }))
-      .filter(Boolean);
-    return {
-      isPartialPatch: false,
-      schoolName: json.schoolName || existingCalendar?.schoolName || 'School Calendar',
-      academicYear: json.academicYear || span.academicYear,
-      startYear,
-      endYear,
-      events,
-      patches: [],
-    };
+
+    if (!docText.trim()) {
+      throw new Error(
+        'Could not read text from that image. Upload 2–3 zoomed screenshots or paste the calendar text.'
+      );
+    }
+    onStatus?.('Organizing extracted dates…');
   }
 
   // Case B: Revision memo / short text update
@@ -763,7 +856,7 @@ Return JSON:
       task: 'fast',
       maxTokens: 2048,
     });
-    const json = safeParseJsonObject(raw);
+    const json = safeParseJsonObject(raw, 'patches');
     if (json && Array.isArray(json.patches) && json.patches.length > 0) {
       return {
         isPartialPatch: true,
@@ -778,9 +871,9 @@ Return JSON:
     throw new Error('Could not detect any date changes in that revision memo.');
   }
 
-  // Case C: Full PDF or full calendar text -> offline parser first, AI fallback if sparse
+  // Case C: Full PDF / OCR transcription / pasted calendar text -> offline parser + AI merge if needed
   const offlineParsed = parseSchoolCalendarText(docText);
-  if (offlineParsed.events.length >= 3) {
+  if (offlineParsed.events.length >= 6) {
     return {
       isPartialPatch: false,
       ...offlineParsed,
@@ -793,29 +886,44 @@ Return JSON:
     const raw = await aiText({
       system:
         'Extract all official academic calendar dates into clean JSON. Infer year from AY header (Jul-Dec = startYear, Jan-Jun = endYear). Return ONLY valid JSON.',
-      user: `Calendar text (${span.academicYear}):\n${docText.slice(0, 12000)}\n\nReturn:\n{ "schoolName": "...", "academicYear": "${span.academicYear}", "startYear": ${span.startYear}, "endYear": ${span.endYear}, "events": [{ "term": "first"|"second"|"summer", "title": "...", "startDate": "YYYY-MM-DD", "endDate": "YYYY-MM-DD", "kind": "exam"|"holiday"|"no-class"|"milestone"|"deadline"|"event", "audience": "all"|"undergrad"|"grad" }] }`,
+      user: `Calendar text (${span.academicYear}):\n${docText.slice(0, 14000)}\n\nReturn:\n{ "schoolName": "...", "academicYear": "${span.academicYear}", "startYear": ${span.startYear}, "endYear": ${span.endYear}, "events": [{ "term": "first"|"second"|"summer"|"enrollment", "title": "...", "startDate": "YYYY-MM-DD", "endDate": "YYYY-MM-DD", "kind": "exam"|"holiday"|"no-class"|"milestone"|"deadline"|"event", "audience": "all"|"undergrad"|"grad" }] }`,
       task: 'fast',
-      maxTokens: 3200,
+      maxTokens: 4096,
     });
-    const json = safeParseJsonObject(raw);
+    const json = safeParseJsonObject(raw, 'events');
     if (json && Array.isArray(json.events) && json.events.length > 0) {
       const sy = Number(json.startYear) || span.startYear;
       const ey = Number(json.endYear) || span.endYear;
-      const events = json.events.map(ev => normalizeEventObject(ev, { startYear: sy, endYear: ey })).filter(Boolean);
-      return {
-        isPartialPatch: false,
-        schoolName: json.schoolName || offlineParsed.schoolName,
-        academicYear: json.academicYear || span.academicYear,
-        startYear: sy,
-        endYear: ey,
-        activeTerm: detectActiveTermForDate(events),
-        events,
-        patches: [],
-      };
+      const aiEvents = json.events
+        .map(ev => normalizeEventObject(ev, { startYear: sy, endYear: ey }))
+        .filter(Boolean);
+      const events = mergeParsedCalendarEvents(aiEvents, offlineParsed.events);
+      if (events.length > 0) {
+        return {
+          isPartialPatch: false,
+          schoolName: json.schoolName || offlineParsed.schoolName,
+          academicYear: json.academicYear || span.academicYear,
+          startYear: sy,
+          endYear: ey,
+          activeTerm: detectActiveTermForDate(events),
+          events,
+          patches: [],
+        };
+      }
     }
   }
 
-  throw new Error('No calendar dates found. Upload a clearer file/photo or paste lines like "Feb 1-6 Midterm Examination".');
+  if (offlineParsed.events.length >= 1) {
+    return {
+      isPartialPatch: false,
+      ...offlineParsed,
+      patches: [],
+    };
+  }
+
+  throw new Error(
+    'No calendar dates found. Try uploading 2–3 zoomed screenshots (1st Sem / 2nd Sem) or paste the calendar text.'
+  );
 }
 
 /**

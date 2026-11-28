@@ -36,12 +36,14 @@ export default function GecScheduleImportSheet({
   const masterFileRef = useRef(null);
 
   const [matrixFile, setMatrixFile] = useState(null);
+  const [matrixFiles, setMatrixFiles] = useState([]);
   const [matrixText, setMatrixText] = useState('');
   const [showMaster, setShowMaster] = useState(false);
   const [masterFile, setMasterFile] = useState(null);
   const [masterText, setMasterText] = useState('');
 
   const [parsing, setParsing] = useState(false);
+  const [statusText, setStatusText] = useState('');
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
@@ -53,19 +55,22 @@ export default function GecScheduleImportSheet({
   const [showSkipped, setShowSkipped] = useState(false);
 
   const handleAnalyze = async () => {
-    if (!matrixFile && !matrixText.trim() && !masterFile && !masterText.trim()) {
-      toast('Upload your GEC F2F/Virtual schedule image/PDF or paste its text first', { type: 'error' });
+    const allMatrix = matrixFiles.length > 0 ? matrixFiles : matrixFile ? [matrixFile] : [];
+    if (allMatrix.length === 0 && !matrixText.trim() && !masterFile && !masterText.trim()) {
+      toast('Upload your GEC F2F/Virtual schedule image(s)/PDF or paste its text first', { type: 'error' });
       return;
     }
 
     setParsing(true);
+    setStatusText('Preparing GEC schedule…');
     setErrorMsg('');
     try {
       const res = await extractGecFromInput({
-        matrixFile,
+        matrixFiles: allMatrix,
         matrixText,
         masterFile,
         masterText,
+        onStatus: msg => setStatusText(msg),
       });
 
       const matchRes = matchGecToEnrolled({
@@ -103,6 +108,7 @@ export default function GecScheduleImportSheet({
       setErrorMsg(err?.message || 'Could not extract GEC schedule');
     } finally {
       setParsing(false);
+      setStatusText('');
     }
   };
 
@@ -184,7 +190,7 @@ export default function GecScheduleImportSheet({
                   style={{ flex: 1 }}
                   onClick={() => matrixImgRef.current?.click()}
                 >
-                  <ImageIcon size={14} /> Upload Image
+                  <ImageIcon size={14} /> Upload Image(s)
                 </button>
                 <button
                   type="button"
@@ -199,10 +205,14 @@ export default function GecScheduleImportSheet({
                 ref={matrixImgRef}
                 type="file"
                 accept="image/*"
+                multiple
                 style={{ display: 'none' }}
                 onChange={e => {
-                  const f = e.target.files?.[0];
-                  if (f) setMatrixFile(f);
+                  const list = Array.from(e.target.files || []).slice(0, 4);
+                  if (list.length > 0) {
+                    setMatrixFile(list[0]);
+                    setMatrixFiles(list);
+                  }
                   e.target.value = '';
                 }}
               />
@@ -213,13 +223,24 @@ export default function GecScheduleImportSheet({
                 style={{ display: 'none' }}
                 onChange={e => {
                   const f = e.target.files?.[0];
-                  if (f) setMatrixFile(f);
+                  if (f) {
+                    setMatrixFile(f);
+                    setMatrixFiles([f]);
+                  }
                   e.target.value = '';
                 }}
               />
-              {matrixFile && (
+              {(matrixFiles.length > 1 || matrixFile) && (
                 <div className="settings-help" style={{ marginTop: 6, marginBottom: 4 }}>
-                  Selected: <strong>{matrixFile.name}</strong>
+                  {matrixFiles.length > 1 ? (
+                    <>
+                      Selected <strong>{matrixFiles.length} images</strong>
+                    </>
+                  ) : (
+                    <>
+                      Selected: <strong>{matrixFile.name}</strong>
+                    </>
+                  )}
                 </div>
               )}
               <textarea
@@ -317,7 +338,7 @@ export default function GecScheduleImportSheet({
             >
               {parsing ? (
                 <>
-                  <span className="spinner" /> Matching GEC Schedule…
+                  <span className="spinner" /> {statusText || 'Matching GEC Schedule…'}
                 </>
               ) : (
                 <>

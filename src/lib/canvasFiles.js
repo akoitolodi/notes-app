@@ -286,7 +286,19 @@ export async function canvasSessionFetchJson(url, { token = '' } = {}) {
   return { ok: false, status: 401, data: null, error: 'Canvas session required' };
 }
 
-export async function canvasSessionDownloadFile(url, { token = '' } = {}) {
+function uint8ArrayToBase64(bytes) {
+  let bin = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
+export async function canvasSessionDownloadFile(
+  url,
+  { token = '', allowDirectWebFetch = false } = {}
+) {
   const b = getNativeCanvasBridge();
   if (b?.isAvailable?.() && (!token || hasNativeCanvasSession(url))) {
     const res = await callNativeBridgeAsync('downloadFileAsync', url, 35000);
@@ -313,6 +325,25 @@ export async function canvasSessionDownloadFile(url, { token = '' } = {}) {
       fileName: '',
       size: 0,
     };
+  }
+
+  if (allowDirectWebFetch) {
+    try {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`Download failed (HTTP ${res.status})`);
+      const buf = await res.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      return {
+        base64: uint8ArrayToBase64(bytes),
+        contentType: res.headers.get('content-type') || 'application/octet-stream',
+        fileName: '',
+        size: bytes.length,
+      };
+    } catch {
+      throw new Error(
+        'Could not download directly in browser (blocked by site CORS) — open the link to save the file, then tap Upload / Share -> Notes by Bai.'
+      );
+    }
   }
 
   throw new Error('Sign in with Canvas on Android (or download manually & tap Upload) to download protected files.');
@@ -838,7 +869,10 @@ export async function importCanvasFileToCourse(
 
   const downloadTarget = getPublicGoogleExportUrl(fileRec.downloadUrl)?.exportUrl || fileRec.downloadUrl;
   const cfg = getCanvasSettings();
-  const dl = await canvasSessionDownloadFile(downloadTarget, { token: cfg.token });
+  const dl = await canvasSessionDownloadFile(downloadTarget, {
+    token: cfg.token,
+    allowDirectWebFetch: fileRec.sourceKind === 'direct' || fileRec.sourceKind === 'external',
+  });
   const bytes = base64ToUint8Array(dl.base64);
   const chosenName = dl.fileName || fileRec.fileName || `${fileRec.displayName || 'material'}.pdf`;
   const fileObj = new File([bytes], chosenName, {

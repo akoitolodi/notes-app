@@ -11645,3 +11645,20 @@ a:hover {
   border-color: var(--glass-border);
   box-shadow: var(--glass-shadow);
 }
+.ann-course-chips {
+  flex-wrap: nowrap;
+  align-items: center;
+}
+.ann-course-chips .row-action-chip {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.ann-card {
+  overflow: hidden;
+}
+.ann-card-body,
+.ann-card-body a,
+.ann-card-body code {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}

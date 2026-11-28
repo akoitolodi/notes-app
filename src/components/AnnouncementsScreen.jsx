@@ -552,10 +552,10 @@ export default function AnnouncementsScreen({ onBack, onOpenNote, onChanged }) {
     <div className="screen list-pad-bottom">
       <header className="navbar">
         <button type="button" className="navbar-btn navbar-back" onClick={onBack}>
-          <ChevronLeft size={20} /> Folders
+          <ChevronLeft size={20} /> Back
         </button>
         <span className="navbar-title">Announcements</span>
-        <div className="flex items-center gap-6">
+        <div className="flex items-center gap-4">
           <button
             type="button"
             className={`navbar-btn${rssOpen ? ' navbar-btn-active' : ''}`}

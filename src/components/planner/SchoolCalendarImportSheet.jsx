@@ -37,8 +37,10 @@ export default function SchoolCalendarImportSheet({
   const [mode, setMode] = useState(existingCalendar ? 'revise' : 'new'); // 'new' | 'revise'
   const [inputKind, setInputKind] = useState('file'); // 'file' | 'text'
   const [selectedFile, setSelectedFile] = useState(null);
+  const [selectedFiles, setSelectedFiles] = useState([]);
   const [pastedText, setPastedText] = useState('');
   const [parsing, setParsing] = useState(false);
+  const [statusText, setStatusText] = useState('');
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
@@ -48,10 +50,18 @@ export default function SchoolCalendarImportSheet({
   const [diffState, setDiffState] = useState(null);
   const [revisionNote, setRevisionNote] = useState('');
 
-  const handleAnalyze = async (overrideFile = null) => {
-    const fileToUse = overrideFile || selectedFile;
-    if (inputKind === 'file' && !fileToUse && !pastedText.trim()) {
-      toast('Choose a calendar photo/PDF or paste calendar text first', { type: 'error' });
+  const handleAnalyze = async (overrideFiles = null) => {
+    const fileList = Array.isArray(overrideFiles)
+      ? overrideFiles
+      : overrideFiles
+        ? [overrideFiles]
+        : selectedFiles.length > 0
+          ? selectedFiles
+          : selectedFile
+            ? [selectedFile]
+            : [];
+    if (inputKind === 'file' && fileList.length === 0 && !pastedText.trim()) {
+      toast('Choose calendar photo(s)/PDF or paste calendar text first', { type: 'error' });
       return;
     }
     if (inputKind === 'text' && !pastedText.trim()) {
@@ -60,13 +70,15 @@ export default function SchoolCalendarImportSheet({
     }
 
     setParsing(true);
+    setStatusText('Preparing calendar…');
     setErrorMsg('');
     try {
       const res = await extractSchoolCalendarFromInput({
-        file: fileToUse,
+        files: fileList,
         text: pastedText,
         mode,
         existingCalendar,
+        onStatus: msg => setStatusText(msg),
       });
 
       if (mode === 'revise' && existingCalendar) {
@@ -116,6 +128,7 @@ export default function SchoolCalendarImportSheet({
       setErrorMsg(err?.message || 'Failed to read calendar');
     } finally {
       setParsing(false);
+      setStatusText('');
     }
   };
 
@@ -280,7 +293,7 @@ export default function SchoolCalendarImportSheet({
                     style={{ flex: 1 }}
                     onClick={() => imgRef.current?.click()}
                   >
-                    <ImageIcon size={14} /> Upload Photo
+                    <ImageIcon size={14} /> Upload Photo(s)
                   </button>
                   <button
                     type="button"
@@ -295,12 +308,14 @@ export default function SchoolCalendarImportSheet({
                   ref={imgRef}
                   type="file"
                   accept="image/*"
+                  multiple
                   style={{ display: 'none' }}
                   onChange={e => {
-                    const f = e.target.files?.[0];
-                    if (f) {
-                      setSelectedFile(f);
-                      handleAnalyze(f);
+                    const list = Array.from(e.target.files || []).slice(0, 6);
+                    if (list.length > 0) {
+                      setSelectedFile(list[0]);
+                      setSelectedFiles(list);
+                      handleAnalyze(list);
                     }
                     e.target.value = '';
                   }}
@@ -314,16 +329,25 @@ export default function SchoolCalendarImportSheet({
                     const f = e.target.files?.[0];
                     if (f) {
                       setSelectedFile(f);
-                      handleAnalyze(f);
+                      setSelectedFiles([f]);
+                      handleAnalyze([f]);
                     }
                     e.target.value = '';
                   }}
                 />
-                {selectedFile && (
-                  <div className="settings-help" style={{ marginTop: 8, marginBottom: 0 }}>
-                    Selected: <strong>{selectedFile.name}</strong>
-                  </div>
-                )}
+                <div className="settings-help" style={{ marginTop: 8, marginBottom: 0 }}>
+                  {selectedFiles.length > 1 ? (
+                    <>
+                      Selected <strong>{selectedFiles.length} photos</strong> (high-res multi-section scan)
+                    </>
+                  ) : selectedFile ? (
+                    <>
+                      Selected: <strong>{selectedFile.name}</strong>
+                    </>
+                  ) : (
+                    <>Small text? Auto high-res slicing is active — or select 2–3 zoomed screenshots at once.</>
+                  )}
+                </div>
               </div>
             ) : (
               <div style={{ marginBottom: 10 }}>
@@ -356,7 +380,7 @@ export default function SchoolCalendarImportSheet({
             >
               {parsing ? (
                 <>
-                  <span className="spinner" /> Reading Official Calendar…
+                  <span className="spinner" /> {statusText || 'Reading Official Calendar…'}
                 </>
               ) : (
                 <>

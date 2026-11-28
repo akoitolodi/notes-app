@@ -14,6 +14,12 @@ import { extractDocument } from './docImporter';
 import { parseCalendarDateRange, detectAcademicYearSpan } from './schoolCalendar';
 import { parseDayTokens, parseTimeRangeTo24h, cleanRoomLabel, parseScheduleLines } from './schedulePdfParser';
 import { meetingsToScheduleRows } from './scheduleView';
+import {
+  prepareHighResOcrTiles,
+  renderScannedPdfToDataUrls,
+  recoverTruncatedJsonEvents,
+  dedupeOcrLines,
+} from './imageTileOcr';
 
 export const GEC_SUBJECT_ALIASES = {
   art: ['art', 'art appreciation', 'arts', 'gec-aa', 'gec aa', 'gec-art', 'ge-art', 'artapp', 'gec 6', 'ge 6'],
@@ -230,20 +236,8 @@ export function parseMasterGecClassText(rawText) {
   return out;
 }
 
-function safeParseJson(raw) {
-  const clean = String(raw || '')
-    .replace(/^```json\s*/i, '')
-    .replace(/^```\s*/i, '')
-    .replace(/\s*```$/i, '')
-    .trim();
-  const f = clean.indexOf('{');
-  const l = clean.lastIndexOf('}');
-  if (f === -1 || l === -1) return null;
-  try {
-    return JSON.parse(clean.slice(f, l + 1));
-  } catch {
-    return null;
-  }
+function safeParseJson(raw, arrayKey = 'periods') {
+  return recoverTruncatedJsonEvents(raw, arrayKey);
 }
 
 async function readImageFileAsDataUrl(file) {
@@ -256,48 +250,99 @@ async function readImageFileAsDataUrl(file) {
 }
 
 /**
- * Extract GEC F2F/Virtual Matrix AND/OR Master GEC Room Schedule from 1 combined upload or 2 separate uploads.
+ * Extract GEC F2F/Virtual Matrix AND/OR Master GEC Room Schedule from 1 combined upload, multiple screenshots, or scanned PDFs.
  */
 export async function extractGecFromInput({
   matrixFile = null,
+  matrixFiles = [],
   matrixImageDataUrl = '',
   matrixText = '',
   masterFile = null,
   masterImageDataUrl = '',
   masterText = '',
+  onStatus = null,
 }) {
-  let finalMatrixImg = matrixImageDataUrl || '';
+  const matrixImgs = [];
+  if (matrixImageDataUrl) matrixImgs.push(matrixImageDataUrl);
   let finalMatrixText = String(matrixText || '').trim();
-  let finalMasterImg = masterImageDataUrl || '';
+  const masterImgs = [];
+  if (masterImageDataUrl) masterImgs.push(masterImageDataUrl);
   let finalMasterText = String(masterText || '').trim();
 
-  if (matrixFile) {
-    const isImg = matrixFile.type?.startsWith('image/') || /\.(png|jpe?g|webp|heic)$/i.test(matrixFile.name || '');
-    if (isImg && !finalMatrixImg) finalMatrixImg = await readImageFileAsDataUrl(matrixFile);
-    else if (!isImg) {
-      const imp = await extractDocument(matrixFile);
-      finalMatrixText = [finalMatrixText, imp?.rawMarkdown || imp?.text || ''].filter(Boolean).join('\n\n');
+  const allMatrixFiles = [
+    ...(Array.isArray(matrixFiles) ? matrixFiles : []),
+    ...(matrixFile ? [matrixFile] : []),
+  ].filter(Boolean);
+
+  for (const mf of allMatrixFiles) {
+    const isImg = mf.type?.startsWith('image/') || /\.(png|jpe?g|webp|heic)$/i.test(mf.name || '');
+    if (isImg) {
+      matrixImgs.push(await readImageFileAsDataUrl(mf));
+    } else {
+      const imp = await extractDocument(mf).catch(() => null);
+      const txt = String(imp?.rawMarkdown || imp?.text || '').trim();
+      if (txt.length >= 40) {
+        finalMatrixText = [finalMatrixText, txt].filter(Boolean).join('\n\n');
+      } else if (/\.pdf$/i.test(mf.name || '') || mf.type === 'application/pdf') {
+        onStatus?.('Scanned GEC PDF detected — rendering pages…');
+        matrixImgs.push(...(await renderScannedPdfToDataUrls(mf, { maxPages: 3, scale: 2.0 })));
+      } else if (txt) {
+        finalMatrixText = [finalMatrixText, txt].filter(Boolean).join('\n\n');
+      }
     }
   }
 
   if (masterFile) {
     const isImg = masterFile.type?.startsWith('image/') || /\.(png|jpe?g|webp|heic)$/i.test(masterFile.name || '');
-    if (isImg && !finalMasterImg) finalMasterImg = await readImageFileAsDataUrl(masterFile);
-    else if (!isImg) {
-      const imp = await extractDocument(masterFile);
-      finalMasterText = [finalMasterText, imp?.rawMarkdown || imp?.text || ''].filter(Boolean).join('\n\n');
+    if (isImg && masterImgs.length === 0) {
+      masterImgs.push(await readImageFileAsDataUrl(masterFile));
+    } else if (!isImg) {
+      const imp = await extractDocument(masterFile).catch(() => null);
+      const txt = String(imp?.rawMarkdown || imp?.text || '').trim();
+      if (txt.length >= 40) {
+        finalMasterText = [finalMasterText, txt].filter(Boolean).join('\n\n');
+      } else if (/\.pdf$/i.test(masterFile.name || '') || masterFile.type === 'application/pdf') {
+        masterImgs.push(...(await renderScannedPdfToDataUrls(masterFile, { maxPages: 3, scale: 2.0 })));
+      }
     }
   }
 
   let matrixResult = null;
   let masterClasses = [];
 
-  // 1. Parse Matrix (or combined image)
-  if (finalMatrixImg) {
-    const raw = await aiVision({
-      system:
-        'You extract university GEC Face-to-Face vs Virtual schedules with exact dates and set labels. Return ONLY valid JSON.',
-      user: `Extract the General Education (GEC) Face-to-Face and Virtual schedule table into clean JSON.
+  const normalizeMatrixJson = json => ({
+    termLabel: json.termLabel || 'GEC Schedule',
+    sets:
+      Array.isArray(json.sets) && json.sets.length
+        ? json.sets
+        : [
+            { id: 'set-a', label: 'Set A', subjects: ['Art', 'Math', 'Rizal', 'World'] },
+            { id: 'set-b', label: 'Set B', subjects: ['STS', 'Self', 'Com', 'Hist', 'Ethics'] },
+          ],
+    periods: json.periods
+      .filter(p => /^\d{4}-\d{2}-\d{2}$/.test(p.startDate || ''))
+      .map(p => ({
+        startDate: p.startDate,
+        endDate: /^\d{4}-\d{2}-\d{2}$/.test(p.endDate || '') ? p.endDate : p.startDate,
+        specialLabel: String(p.specialLabel || '').trim(),
+        modalities: p.modalities && typeof p.modalities === 'object' ? p.modalities : {},
+      })),
+  });
+
+  // 1. Parse Matrix (or combined image(s))
+  if (matrixImgs.length > 0) {
+    onStatus?.('Enhancing GEC schedule image…');
+    const tileGroups = await Promise.all(
+      matrixImgs.map(u => prepareHighResOcrTiles(u, { enhance: true, maxTileDim: 1800 }))
+    );
+    const matrixTiles = tileGroups.flat();
+
+    if (matrixTiles.length === 1) {
+      onStatus?.('Reading GEC F2F / Virtual matrix…');
+      const raw = await aiVision({
+        system:
+          'You extract university GEC Face-to-Face vs Virtual schedules with exact dates and set labels. Return ONLY valid JSON.',
+        user: `Extract the General Education (GEC) Face-to-Face and Virtual schedule table into clean JSON.
 Rules:
 1. Extract every Set column (e.g., "Set A" with subjects ["Art", "Math", "Rizal", "World"], "Set B" with ["STS", "Self", "Com", "Hist", "Ethics"]).
 2. Extract EVERY date row in order, even split weeks like Dec 1-2 vs Dec 3-4! If a row omits the year, inherit the year from adjacent rows / header.
@@ -309,7 +354,7 @@ Return ONLY valid JSON:
   "termLabel": "2nd Sem AY 2026-2027",
   "sets": [
     { "id": "set-a", "label": "Set A", "subjects": ["Art", "Math", "Rizal", "World"] },
-    { "id": "set-b", "label": "Set B", "subjects": ["STS", "Self", "Com", "Hist", "Ethics"] }
+    { id: "set-b", "label": "Set B", "subjects": ["STS", "Self", "Com", "Hist", "Ethics"] }
   ],
   "periods": [
     { "startDate": "2026-11-23", "endDate": "2026-11-28", "specialLabel": "Adjustment Period", "modalities": {} },
@@ -317,81 +362,103 @@ Return ONLY valid JSON:
   ],
   "masterClasses": []
 }`,
-      imageDataUrl: finalMatrixImg,
-      maxTokens: 3200,
-    });
-    const json = safeParseJson(raw);
-    if (json && Array.isArray(json.periods) && json.periods.length > 0) {
-      matrixResult = {
-        termLabel: json.termLabel || 'GEC Schedule',
-        sets: Array.isArray(json.sets) && json.sets.length ? json.sets : [
-          { id: 'set-a', label: 'Set A', subjects: ['Art', 'Math', 'Rizal', 'World'] },
-          { id: 'set-b', label: 'Set B', subjects: ['STS', 'Self', 'Com', 'Hist', 'Ethics'] },
-        ],
-        periods: json.periods
-          .filter(p => /^\d{4}-\d{2}-\d{2}$/.test(p.startDate || ''))
-          .map(p => ({
-            startDate: p.startDate,
-            endDate: /^\d{4}-\d{2}-\d{2}$/.test(p.endDate || '') ? p.endDate : p.startDate,
-            specialLabel: String(p.specialLabel || '').trim(),
-            modalities: p.modalities && typeof p.modalities === 'object' ? p.modalities : {},
-          })),
-      };
-      if (Array.isArray(json.masterClasses) && json.masterClasses.length > 0) {
-        masterClasses = json.masterClasses;
+        imageDataUrl: matrixTiles[0].dataUrl,
+        maxTokens: 4096,
+      });
+      const json = safeParseJson(raw, 'periods');
+      if (json && Array.isArray(json.periods) && json.periods.length > 0) {
+        matrixResult = normalizeMatrixJson(json);
+        if (Array.isArray(json.masterClasses) && json.masterClasses.length > 0) {
+          masterClasses = json.masterClasses;
+        }
+      } else {
+        const plain = parseGecMatrixText(raw);
+        if (plain.periods.length >= 2) {
+          matrixResult = plain;
+        }
       }
     } else {
-      throw new Error('Could not parse the GEC F2F/Virtual image. Try a clearer crop or paste the table text.');
+      const stripTexts = [];
+      for (let i = 0; i < matrixTiles.length; i++) {
+        onStatus?.(`Reading GEC section ${i + 1} of ${matrixTiles.length}…`);
+        const verbatim = await aiVision({
+          system:
+            'Transcribe EVERY row and column of this GEC F2F/Virtual table section accurately as pipe-separated lines (Date Range | Set A | Set B).',
+          user: `Section ${i + 1}/${matrixTiles.length}: Include term header, Set A / Set B subject lists, and EVERY date range row (Face-to-Face, Virtual, Midterm Exam, Holy Days, etc.) verbatim.`,
+          imageDataUrl: matrixTiles[i].dataUrl,
+          maxTokens: 2400,
+        }).catch(() => '');
+        if (verbatim?.trim()) stripTexts.push(verbatim.trim());
+      }
+      const combined = dedupeOcrLines(stripTexts);
+      if (combined) {
+        finalMatrixText = [finalMatrixText, combined].filter(Boolean).join('\n');
+      }
     }
-  } else if (finalMatrixText) {
+
+    if (!matrixResult && !finalMatrixText) {
+      throw new Error(
+        'Could not parse the GEC F2F/Virtual image. Try 2–3 zoomed screenshots or paste the table text.'
+      );
+    }
+  }
+
+  if (!matrixResult && finalMatrixText) {
     const offline = parseGecMatrixText(finalMatrixText);
     if (offline.periods.length >= 2) {
       matrixResult = offline;
     } else {
+      onStatus?.('Structuring GEC schedule…');
       const raw = await aiText({
         system: 'Convert this GEC F2F/Virtual schedule text to JSON. Return ONLY JSON.',
-        user: `${finalMatrixText.slice(0, 10000)}\n\nSchema: { "termLabel": "...", "sets": [{"id":"set-a","label":"Set A","subjects":[...]}], "periods": [{"startDate":"YYYY-MM-DD","endDate":"YYYY-MM-DD","specialLabel":"","modalities":{"set-a":"f2f","set-b":"virtual"}}] }`,
+        user: `${finalMatrixText.slice(0, 12000)}\n\nSchema: { "termLabel": "...", "sets": [{"id":"set-a","label":"Set A","subjects":[...]}], "periods": [{"startDate":"YYYY-MM-DD","endDate":"YYYY-MM-DD","specialLabel":"","modalities":{"set-a":"f2f","set-b":"virtual"}}] }`,
         task: 'fast',
-        maxTokens: 2400,
+        maxTokens: 4096,
       });
-      const json = safeParseJson(raw);
+      const json = safeParseJson(raw, 'periods');
       if (json && Array.isArray(json.periods) && json.periods.length > 0) {
-        matrixResult = json;
+        matrixResult = normalizeMatrixJson(json);
       }
     }
   }
 
   // 2. Parse optional separate Master GEC Room/Time Schedule
-  if (finalMasterImg) {
-    const raw = await aiVision({
-      system: 'You extract official class timetable tables accurately into JSON.',
-      user: `Extract all GEC class rows from this official Master GEC Class Schedule into JSON:
+  if (masterImgs.length > 0) {
+    const tileGroups = await Promise.all(
+      masterImgs.map(u => prepareHighResOcrTiles(u, { enhance: true, maxTileDim: 1800 }))
+    );
+    const masterTiles = tileGroups.flat();
+    for (const mt of masterTiles) {
+      const raw = await aiVision({
+        system: 'You extract official class timetable tables accurately into JSON.',
+        user: `Extract all GEC class rows from this official Master GEC Class Schedule into JSON:
 { "classes": [ { "code": "GEC-UTS", "name": "Understanding the Self", "section": "A1", "days": "MWF", "startTime": "09:00", "endTime": "10:00", "room": "Room 204", "instructor": "" } ] }
 Use 24h HH:MM times. Return ONLY valid JSON.`,
-      imageDataUrl: finalMasterImg,
-      maxTokens: 3200,
-    });
-    const json = safeParseJson(raw);
-    if (json && Array.isArray(json.classes)) {
-      masterClasses = [
-        ...masterClasses,
-        ...json.classes.map(c => ({
-          code: String(c.code || '').trim(),
-          name: String(c.name || c.code || '').trim(),
-          section: String(c.section || '').trim(),
-          instructor: String(c.instructor || '').trim(),
-          units: 3,
-          meetings: [
-            {
-              days: parseDayTokens(c.days || 'MWF'),
-              startTime: c.startTime || '08:00',
-              endTime: c.endTime || '09:30',
-              room: cleanRoomLabel(c.room || '').room,
-              kind: cleanRoomLabel(c.room || '').kind,
-            },
-          ],
-        })),
-      ];
+        imageDataUrl: mt.dataUrl,
+        maxTokens: 4096,
+      });
+      const json = safeParseJson(raw, 'classes');
+      if (json && Array.isArray(json.classes)) {
+        masterClasses = [
+          ...masterClasses,
+          ...json.classes.map(c => ({
+            code: String(c.code || '').trim(),
+            name: String(c.name || c.code || '').trim(),
+            section: String(c.section || '').trim(),
+            instructor: String(c.instructor || '').trim(),
+            units: 3,
+            meetings: [
+              {
+                days: parseDayTokens(c.days || 'MWF'),
+                startTime: c.startTime || '08:00',
+                endTime: c.endTime || '09:30',
+                room: cleanRoomLabel(c.room || '').room,
+                kind: cleanRoomLabel(c.room || '').kind,
+              },
+            ],
+          })),
+        ];
+      }
     }
   } else if (finalMasterText) {
     const parsed = parseMasterGecClassText(finalMasterText);
