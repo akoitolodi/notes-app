@@ -26,6 +26,7 @@ import {
   saveSyllabus,
   deleteSyllabus,
   createNote,
+  db,
 } from '../store/db';
 import {
   MASTERY_META,
@@ -39,6 +40,7 @@ import {
   updateSyllabusTopicState,
   getSyllabusTopicCache,
   putSyllabusTopicCache,
+  scanLocalCoursesForSyllabus,
 } from '../lib/syllabusEngine';
 import MarkdownContent from './ui/MarkdownContent';
 import { useDialog } from './ui/DialogProvider';
@@ -64,6 +66,9 @@ export default function SyllabusStudioScreen({
   const [analyzing, setAnalyzing] = useState(false);
   const [analyzeStatus, setAnalyzeStatus] = useState('');
   const [syncingWorkspace, setSyncingWorkspace] = useState(false);
+  const [scanPickerOpen, setScanPickerOpen] = useState(false);
+  const [scannedCourses, setScannedCourses] = useState([]);
+  const [scanningCourses, setScanningCourses] = useState(false);
 
   // Per-topic workspace state
   const [topicCache, setTopicCache] = useState(null);
@@ -131,7 +136,7 @@ export default function SyllabusStudioScreen({
     await putSyllabusTopicCache(key, activeSyllabus.id, merged);
   };
 
-  const handleAnalyzeSource = async ({ file = null, imageFile = null, text = '' } = {}) => {
+  const handleAnalyzeSource = async ({ file = null, imageFile = null, text = '', hintOverride = '', existingCourseId = null } = {}) => {
     if (analyzing) return;
     setAnalyzing(true);
     setAnalyzeStatus('Reading syllabus document…');
@@ -139,13 +144,17 @@ export default function SyllabusStudioScreen({
       const extracted = await extractSyllabusSource({ file, imageFile, pastedText: text });
       const analyzed = await analyzeSyllabusWithAI({
         rawText: extracted.text,
-        courseHint: courseHint || extracted.sourceTitle,
+        courseHint: hintOverride || courseHint || extracted.sourceTitle,
         onStatus: setAnalyzeStatus,
       });
+      if (existingCourseId && !analyzed.courseId) {
+        analyzed.courseId = existingCourseId;
+      }
       const saved = await saveSyllabus(analyzed);
       await refreshList();
       setActiveSyllabus(saved);
       setCreating(false);
+      setScanPickerOpen(false);
       setPastedText('');
       setCourseHint('');
       onChanged?.();
@@ -155,6 +164,31 @@ export default function SyllabusStudioScreen({
     } finally {
       setAnalyzing(false);
       setAnalyzeStatus('');
+    }
+  };
+
+  const handleScanLocalCourses = async () => {
+    if (scanningCourses) return;
+    if (scanPickerOpen && scannedCourses.length > 0) {
+      setScanPickerOpen(false);
+      return;
+    }
+    setScanningCourses(true);
+    try {
+      const [courses, materials, notes, folders] = await Promise.all([
+        db.courses.toArray().catch(() => []),
+        db.courseMaterials.toArray().catch(() => []),
+        db.notes.toArray().catch(() => []),
+        db.folders.toArray().catch(() => []),
+      ]);
+      const scanned = scanLocalCoursesForSyllabus({ courses, materials, notes, folders });
+      setScannedCourses(scanned);
+      setScanPickerOpen(true);
+      if (scanned.length === 0) {
+        toast('Add a course first (or sync Canvas/Files) to scan courses locally.', { type: 'info' });
+      }
+    } finally {
+      setScanningCourses(false);
     }
   };
 
@@ -762,7 +796,82 @@ export default function SyllabusStudioScreen({
             >
               <Camera size={14} /> Scan Photo
             </button>
+            <button
+              type="button"
+              className={`btn btn-sm ${scanPickerOpen ? 'btn-primary' : 'btn-secondary'}`}
+              disabled={analyzing || scanningCourses}
+              onClick={handleScanLocalCourses}
+            >
+              <BookOpen size={14} /> {scanningCourses ? 'Scanning…' : 'Scan My Courses'}
+            </button>
           </div>
+
+          {scanPickerOpen && (
+            <div className="syl-scan-card mt-10">
+              <div className="flex items-center justify-between gap-6">
+                <span style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--text)' }}>
+                  Imported Courses in Notes by Bai
+                </span>
+                <button
+                  type="button"
+                  className="row-action-chip"
+                  onClick={() => setScanPickerOpen(false)}
+                >
+                  Hide
+                </button>
+              </div>
+              {scannedCourses.length === 0 ? (
+                <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                  No active courses yet. Import from Canvas or add a course in Courses first.
+                </div>
+              ) : (
+                scannedCourses.map(item => (
+                  <div key={item.course.id} className="syl-scan-row">
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div className="flex items-center gap-6" style={{ flexWrap: 'wrap' }}>
+                        <span
+                          style={{
+                            width: 8,
+                            height: 8,
+                            borderRadius: '50%',
+                            background: item.course.color || 'var(--accent)',
+                            flexShrink: 0,
+                          }}
+                        />
+                        <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--text)' }}>
+                          {item.course.code ? `${item.course.code} — ` : ''}
+                          {item.course.nickname || item.course.name}
+                        </span>
+                        {item.syllabusDetected && (
+                          <span className="syl-detected-badge">
+                            <CheckCircle2 size={10} /> Syllabus detected
+                          </span>
+                        )}
+                      </div>
+                      <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 2 }}>
+                        {item.materialsCount} file{item.materialsCount === 1 ? '' : 's'} · {item.notesCount} note{item.notesCount === 1 ? '' : 's'}
+                        {item.syllabusFileTitle ? ` · ${item.syllabusFileTitle}` : ''}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={analyzing || item.totalSources === 0}
+                      onClick={() =>
+                        handleAnalyzeSource({
+                          text: item.combinedText,
+                          hintOverride: `${item.course.code || ''} ${item.course.name || ''}`.trim(),
+                          existingCourseId: item.course.id,
+                        })
+                      }
+                    >
+                      {item.totalSources === 0 ? 'No files yet' : 'Generate'}
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
 
           {analyzeStatus && (
             <div className="scan-indicator mt-8" style={{ justifyContent: 'flex-start' }}>

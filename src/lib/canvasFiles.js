@@ -632,6 +632,9 @@ export function getCanvasFilesSnapshot() {
     userName: catalog?.userName || sessionMeta.userName || '',
     updatedAt: catalog?.updatedAt || 0,
     courses: Array.isArray(catalog?.courses) ? catalog.courses : [],
+    hiddenPastCourseCount: Number(catalog?.hiddenPastCourseCount || 0),
+    includePastTerms: Boolean(catalog?.includePastTerms),
+    latestTermName: String(catalog?.latestTermName || ''),
     files: enriched,
     newFiles,
     newCount: newFiles.length,
@@ -665,12 +668,84 @@ export function markCanvasFileImported(canvasFileId, materialId = null) {
   dispatchCatalogUpdated();
 }
 
+/**
+ * Filter Canvas API courses to active current-semester enrollments by default so
+ * concluded/last-semester courses (e.g., GEC COM from last sem) don't pollute current files.
+ */
+export function filterCanvasCoursesByTerm(
+  rawCourses = [],
+  { includePastTerms = false, nowMs = Date.now() } = {}
+) {
+  const valid = (Array.isArray(rawCourses) ? rawCourses : []).filter(
+    c => c && !c.access_restricted_by_date && c.name
+  );
+  if (valid.length === 0) {
+    return { activeCourses: [], pastCoursesCount: 0, latestTermName: '' };
+  }
+
+  const GRACE_MS = 14 * 24 * 60 * 60 * 1000;
+  const isEnded = c => {
+    const endIso = c.term?.end_at || c.end_at || '';
+    if (!endIso) return false;
+    const endMs = Date.parse(endIso);
+    return Number.isFinite(endMs) && endMs + GRACE_MS < nowMs;
+  };
+
+  const termIds = valid
+    .map(c => Number(c.enrollment_term_id ?? c.term?.id))
+    .filter(n => Number.isFinite(n) && n > 0);
+  const maxTermId = termIds.length > 0 ? Math.max(...termIds) : null;
+
+  // Determine which courses belong to the active/latest term
+  const currentCandidates = valid.filter(c => {
+    if (isEnded(c)) return false;
+    const tid = Number(c.enrollment_term_id ?? c.term?.id);
+    if (maxTermId != null && Number.isFinite(tid) && tid > 0 && termIds.length > 1) {
+      // Only hide older term IDs if at least one non-ended course belongs to maxTermId
+      const hasMaxActive = valid.some(
+        v => !isEnded(v) && Number(v.enrollment_term_id ?? v.term?.id) === maxTermId
+      );
+      if (hasMaxActive && tid < maxTermId) return false;
+    }
+    return true;
+  });
+
+  const activeList = currentCandidates.length > 0 ? currentCandidates : valid.filter(c => !isEnded(c));
+  const finalActive = activeList.length > 0 ? activeList : valid;
+  const activeIdSet = new Set(finalActive.map(c => String(c.id)));
+  const pastCoursesCount = valid.filter(c => !activeIdSet.has(String(c.id))).length;
+  const latestTermCourse = finalActive.find(c => c.term?.name);
+
+  if (includePastTerms) {
+    return {
+      activeCourses: valid.map(c => ({ ...c, _isPastTerm: !activeIdSet.has(String(c.id)) })),
+      pastCoursesCount,
+      latestTermName: String(latestTermCourse?.term?.name || '').trim(),
+    };
+  }
+
+  return {
+    activeCourses: finalActive.map(c => ({ ...c, _isPastTerm: false })),
+    pastCoursesCount,
+    latestTermName: String(latestTermCourse?.term?.name || '').trim(),
+  };
+}
+
 export async function linkCanvasCourseIdInCatalog(canvasCourseId, localCourse) {
   if (!canvasCourseId || !localCourse) return;
-  await db.courses.update(localCourse.id, { canvasCourseId: String(canvasCourseId) }).catch(() => {});
+  const cIdStr = String(canvasCourseId);
+
+  // Enforce strict 1-to-1 course mapping by clearing stale canvasCourseId on any other local course
+  const allLocal = await db.courses.toArray().catch(() => []);
+  for (const lc of allLocal) {
+    if (lc && lc.id !== localCourse.id && String(lc.canvasCourseId || '') === cIdStr) {
+      await db.courses.update(lc.id, { canvasCourseId: '' }).catch(() => {});
+    }
+  }
+  await db.courses.update(localCourse.id, { canvasCourseId: cIdStr }).catch(() => {});
+
   const catalog = readJsonStorage(CANVAS_FILES_CATALOG_KEY, null);
   if (!catalog) return;
-  const cIdStr = String(canvasCourseId);
   if (Array.isArray(catalog.courses)) {
     catalog.courses = catalog.courses.map(c =>
       String(c.id) === cIdStr ? { ...c, localCourseId: localCourse.id } : c
@@ -692,6 +767,41 @@ export async function linkCanvasCourseIdInCatalog(canvasCourseId, localCourse) {
   dispatchCatalogUpdated();
 }
 
+export async function unlinkCanvasCourseInCatalog(canvasCourseId) {
+  if (!canvasCourseId) return;
+  const cIdStr = String(canvasCourseId);
+  const allLocal = await db.courses.toArray().catch(() => []);
+  for (const lc of allLocal) {
+    if (lc && String(lc.canvasCourseId || '') === cIdStr) {
+      await db.courses.update(lc.id, { canvasCourseId: '' }).catch(() => {});
+    }
+  }
+  const catalog = readJsonStorage(CANVAS_FILES_CATALOG_KEY, null);
+  if (!catalog) return;
+  const courseMeta = Array.isArray(catalog.courses)
+    ? catalog.courses.find(c => String(c.id) === cIdStr)
+    : null;
+  if (Array.isArray(catalog.courses)) {
+    catalog.courses = catalog.courses.map(c =>
+      String(c.id) === cIdStr ? { ...c, localCourseId: null } : c
+    );
+  }
+  if (Array.isArray(catalog.files)) {
+    catalog.files = catalog.files.map(f =>
+      String(f.canvasCourseId) === cIdStr
+        ? {
+            ...f,
+            localCourseId: null,
+            courseCode: courseMeta?.code || courseMeta?.name || f.courseCode,
+            courseName: courseMeta?.name || f.courseName,
+          }
+        : f
+    );
+  }
+  writeJsonStorage(CANVAS_FILES_CATALOG_KEY, catalog);
+  dispatchCatalogUpdated();
+}
+
 /**
  * Full live Canvas Files sync across active enrollments using native WebView cookies
  * (or optional Access Token fallback).
@@ -701,6 +811,7 @@ export async function syncCanvasFilesCatalog({
   courses = null,
   fetcher = null,
   notify = true,
+  includePastTerms = false,
 } = {}) {
   const cfg = getCanvasSettings();
   const baseHost = normalizeCanvasHost(host) || normalizeCanvasHost(getSessionMeta().host) || inferCanvasHost(cfg);
@@ -709,7 +820,9 @@ export async function syncCanvasFilesCatalog({
   }
 
   const useFetcher = fetcher || (url => canvasSessionFetchJson(url, { token: cfg.token }));
-  const coursesRes = await useFetcher(`${baseHost}/api/v1/courses?enrollment_state=active&per_page=50`);
+  const coursesRes = await useFetcher(
+    `${baseHost}/api/v1/courses?enrollment_state=active&include[]=term&per_page=50`
+  );
   if (!coursesRes.ok) {
     if (coursesRes.status === 401 || coursesRes.status === 403) {
       return { sessionExpired: true, courses: [], files: [], newlyDetected: [] };
@@ -717,9 +830,11 @@ export async function syncCanvasFilesCatalog({
     throw new Error(coursesRes.error || `Canvas returned HTTP ${coursesRes.status}`);
   }
 
-  const canvasCoursesRaw = Array.isArray(coursesRes.data)
-    ? coursesRes.data.filter(c => c && !c.access_restricted_by_date && c.name)
-    : [];
+  const {
+    activeCourses: canvasCoursesRaw,
+    pastCoursesCount,
+    latestTermName,
+  } = filterCanvasCoursesByTerm(coursesRes.data, { includePastTerms });
   const localCourses = Array.isArray(courses) ? courses : await db.courses.toArray().catch(() => []);
 
   const matchedCanvasCourses = [];
@@ -732,6 +847,9 @@ export async function syncCanvasFilesCatalog({
       id: String(cc.id),
       code: cc.course_code || '',
       name: cc.name || '',
+      termId: cc.enrollment_term_id ?? cc.term?.id ?? null,
+      termName: cc.term?.name || '',
+      isPastTerm: Boolean(cc._isPastTerm),
       localCourseId: local?.id ?? null,
     });
   }
@@ -776,6 +894,9 @@ export async function syncCanvasFilesCatalog({
     host: baseHost,
     userName: sessionMeta.userName || prevCatalog?.userName || '',
     updatedAt: now,
+    hiddenPastCourseCount: pastCoursesCount,
+    includePastTerms: Boolean(includePastTerms),
+    latestTermName,
     courses: matchedCanvasCourses,
     files: files.slice(0, 400),
   };
@@ -795,6 +916,7 @@ export async function syncCanvasFilesCatalog({
   return {
     sessionExpired: false,
     courses: matchedCanvasCourses,
+    hiddenPastCourseCount: pastCoursesCount,
     files,
     newlyDetected,
     syncedAt: now,

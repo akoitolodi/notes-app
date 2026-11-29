@@ -32,6 +32,7 @@ import {
   importCanvasFileToCourse,
   markCanvasFilesSeen,
   linkCanvasCourseIdInCatalog,
+  unlinkCanvasCourseInCatalog,
   formatFileSize,
   CANVAS_FILES_UPDATED_EVENT,
 } from '../../lib/canvasFiles';
@@ -80,6 +81,8 @@ export default function CanvasFilesSheet({
   const [importingId, setImportingId] = useState('');
   const [importProgressText, setImportProgressText] = useState('');
   const [sessionExpired, setSessionExpired] = useState(false);
+  const [showPastTerms, setShowPastTerms] = useState(() => getCanvasFilesSnapshot().includePastTerms);
+  const [remappingFileId, setRemappingFileId] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
 
   useEffect(() => {
@@ -135,8 +138,9 @@ export default function CanvasFilesSheet({
     [filteredFiles]
   );
 
-  const handleSync = async (overrideHost = '') => {
+  const handleSync = async (overrideHost = '', pastOverride = null) => {
     const targetHost = normalizeCanvasHost(overrideHost) || activeHost;
+    const usePast = pastOverride != null ? Boolean(pastOverride) : showPastTerms;
     if (!targetHost) {
       setErrorMsg('Enter your school Canvas URL (e.g. hnu.instructure.com).');
       return;
@@ -145,7 +149,12 @@ export default function CanvasFilesSheet({
     setSyncing(true);
     try {
       saveCanvasSettings({ host: targetHost.replace(/^https?:\/\//i, '') });
-      const res = await syncCanvasFilesCatalog({ host: targetHost, courses: activeCourses, notify: false });
+      const res = await syncCanvasFilesCatalog({
+        host: targetHost,
+        courses: activeCourses,
+        notify: false,
+        includePastTerms: usePast,
+      });
       if (res.sessionExpired) {
         setSessionExpired(true);
         setErrorMsg('Canvas session expired — sign in again to check course files.');
@@ -153,10 +162,11 @@ export default function CanvasFilesSheet({
       }
       setSessionExpired(false);
       setSnap(getCanvasFilesSnapshot());
+      const pastNote = res.hiddenPastCourseCount > 0 ? ` (${res.hiddenPastCourseCount} past-term hidden)` : '';
       toast(
         res.newlyDetected.length > 0
           ? `Found ${res.newlyDetected.length} new prof file${res.newlyDetected.length === 1 ? '' : 's'}!`
-          : `Checked ${res.courses.length} courses — files up to date`,
+          : `Checked ${res.courses.length} active courses${pastNote} — files up to date`,
         { type: res.newlyDetected.length > 0 ? 'success' : 'info' }
       );
     } catch (err) {
@@ -362,6 +372,7 @@ export default function CanvasFilesSheet({
               </div>
               <div className="canvas-file-meta" style={{ marginTop: 2 }}>
                 {snap.userName ? `${snap.userName} · ` : ''}
+                {snap.latestTermName ? `${snap.latestTermName} · ` : ''}
                 {formatRelativeTime(snap.updatedAt)}
               </div>
             </div>
@@ -424,15 +435,17 @@ export default function CanvasFilesSheet({
               </button>
             </div>
 
-            {courseFilterChips.length > 1 && (
+            {(courseFilterChips.length > 1 || snap.hiddenPastCourseCount > 0 || showPastTerms) && (
               <div className="ann-course-chips" style={{ marginBottom: 8 }}>
-                <button
-                  type="button"
-                  className={`row-action-chip${courseFilterId === '__all__' ? ' active-chip' : ''}`}
-                  onClick={() => setCourseFilterId('__all__')}
-                >
-                  All Courses
-                </button>
+                {courseFilterChips.length > 1 && (
+                  <button
+                    type="button"
+                    className={`row-action-chip${courseFilterId === '__all__' ? ' active-chip' : ''}`}
+                    onClick={() => setCourseFilterId('__all__')}
+                  >
+                    All Courses
+                  </button>
+                )}
                 {courseFilterChips.map(ch => (
                   <button
                     key={ch.key}
@@ -443,6 +456,22 @@ export default function CanvasFilesSheet({
                     {ch.label} ({ch.count})
                   </button>
                 ))}
+                {(snap.hiddenPastCourseCount > 0 || showPastTerms) && (
+                  <button
+                    type="button"
+                    className={`row-action-chip${showPastTerms ? ' active-chip' : ''}`}
+                    disabled={syncing}
+                    onClick={async () => {
+                      const next = !showPastTerms;
+                      setShowPastTerms(next);
+                      await handleSync('', next);
+                    }}
+                  >
+                    {showPastTerms
+                      ? 'Hide Past Terms'
+                      : `Show Past Terms (${snap.hiddenPastCourseCount})`}
+                  </button>
+                )}
               </div>
             )}
 
@@ -509,25 +538,51 @@ export default function CanvasFilesSheet({
                     <div className="canvas-file-meta">
                       {f.courseCode} · {f.moduleName}
                       {f.size > 0 ? ` · ${formatFileSize(f.size)}` : ''}
+                      {isLinked && (
+                        <>
+                          {' · '}
+                          <button
+                            type="button"
+                            className="canvas-inline-link-btn"
+                            onClick={() =>
+                              setRemappingFileId(prev =>
+                                prev === f.canvasFileId ? '' : f.canvasFileId
+                              )
+                            }
+                          >
+                            {remappingFileId === f.canvasFileId ? 'Done' : 'Change / Unlink'}
+                          </button>
+                        </>
+                      )}
                     </div>
-                    {!isLinked && (
+                    {(!isLinked || remappingFileId === f.canvasFileId) && (
                       <div className="flex items-center gap-6 mt-6" style={{ flexWrap: 'wrap' }}>
                         {activeCourses.length > 0 && (
                           <select
                             className="input-field"
                             style={{ width: 'auto', padding: '3px 7px', fontSize: 11.5 }}
-                            defaultValue=""
-                            aria-label={`Link ${f.courseCode} to local course`}
+                            value={f.localCourseId != null ? String(f.localCourseId) : ''}
+                            aria-label={`Map ${f.courseCode} to local course`}
                             onChange={async e => {
                               const picked = activeCourses.find(c => String(c.id) === e.target.value);
                               if (picked) {
                                 await linkCanvasCourseIdInCatalog(f.canvasCourseId, picked);
                                 setSnap(getCanvasFilesSnapshot());
+                                setRemappingFileId('');
                                 onCoursesChanged?.();
+                                toast(`Mapped to ${picked.code || picked.name}`, { type: 'success' });
+                              } else if (e.target.value === '') {
+                                await unlinkCanvasCourseInCatalog(f.canvasCourseId);
+                                setSnap(getCanvasFilesSnapshot());
+                                setRemappingFileId('');
+                                onCoursesChanged?.();
+                                toast('Course link cleared');
                               }
                             }}
                           >
-                            <option value="">Link to subject…</option>
+                            <option value="">
+                              {isLinked ? 'Unlink from course' : 'Link to subject…'}
+                            </option>
                             {activeCourses.map(c => (
                               <option key={c.id} value={c.id}>
                                 {c.code || c.name}
@@ -535,13 +590,29 @@ export default function CanvasFilesSheet({
                             ))}
                           </select>
                         )}
-                        <button
-                          type="button"
-                          className="row-action-chip active-chip"
-                          onClick={() => handleCreateLinkedCourse(f.canvasCourseId)}
-                        >
-                          <Sparkles size={11} /> + Add Course Card
-                        </button>
+                        {isLinked ? (
+                          <button
+                            type="button"
+                            className="row-action-chip"
+                            onClick={async () => {
+                              await unlinkCanvasCourseInCatalog(f.canvasCourseId);
+                              setSnap(getCanvasFilesSnapshot());
+                              setRemappingFileId('');
+                              onCoursesChanged?.();
+                              toast('Unlinked Canvas course');
+                            }}
+                          >
+                            Unlink
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="row-action-chip active-chip"
+                            onClick={() => handleCreateLinkedCourse(f.canvasCourseId)}
+                          >
+                            <Sparkles size={11} /> + Add Course Card
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>

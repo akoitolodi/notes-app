@@ -251,16 +251,24 @@ export function recoverTruncatedJsonEvents(raw, arrayKey = 'events') {
   return out;
 }
 
-/** Merge multi-tile OCR outputs cleanly while removing overlapping strip seam duplicates. */
+/** Merge multi-tile OCR outputs cleanly while removing overlapping strip seam duplicates and Markdown/AI chatter. */
 export function dedupeOcrLines(tileTexts = []) {
   const seen = new Set();
   const out = [];
+  const metaPreambleRe =
+    /^(?:the image (?:is|shows|appears|contains|depicts)|here(?:'s| is)\b|this is an?\b|based on the image\b|i (?:can|could|see|extracted)\b|below is\b|transcribed(?: text)?\s*:|extracted text\s*:|ocr output\s*:)/i;
   for (const block of tileTexts || []) {
     const lines = String(block || '')
       .replace(/\r\n/g, '\n')
       .split('\n')
-      .map(l => l.trim())
-      .filter(Boolean);
+      .map(l =>
+        l
+          .trim()
+          .replace(/^(?:\s*(?:>|│)\s*)+/, '')
+          .replace(/^\s*#{1,6}\s+/, '')
+          .trim()
+      )
+      .filter(l => Boolean(l) && !metaPreambleRe.test(l));
     for (const line of lines) {
       const norm = line.toLowerCase().replace(/\s+/g, ' ');
       // Preserve repeated generic section headers (e.g. "FIRST SEMESTER") only once, and skip overlap dupes

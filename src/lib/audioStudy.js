@@ -6,6 +6,7 @@
  * - Supports optional 1-call AI 2-Voice Podcast Script (Host + Tutor) with instant offline fallback
  */
 import { aiText } from './aiCore';
+import { isAzureSpeechConfigured, synthesizeAzureSpeech } from './azureServices';
 
 /** Strip Markdown & common LaTeX into natural spoken sentences. */
 export function stripForSpeech(md = '') {
@@ -116,6 +117,38 @@ export async function generateStudyPodcastScript({ title = '', body = '', subjec
 
 const nativePending = new Map();
 let nativeSeq = 0;
+let activeAzureAudio = null;
+let activeAzureUrl = '';
+let activeAzureAbort = null;
+let speechGeneration = 0;
+
+function stopAzurePlayback() {
+  try {
+    activeAzureAbort?.abort();
+  } catch {
+    // ignore
+  }
+  activeAzureAbort = null;
+  if (activeAzureAudio) {
+    try {
+      activeAzureAudio.onended = null;
+      activeAzureAudio.onerror = null;
+      activeAzureAudio.pause();
+      activeAzureAudio.src = '';
+    } catch {
+      // ignore
+    }
+    activeAzureAudio = null;
+  }
+  if (activeAzureUrl && typeof URL !== 'undefined' && URL.revokeObjectURL) {
+    try {
+      URL.revokeObjectURL(activeAzureUrl);
+    } catch {
+      // ignore
+    }
+    activeAzureUrl = '';
+  }
+}
 
 function hasNativeAndroidTts() {
   try {
@@ -142,6 +175,7 @@ function ensureNativeCallbackRegistered() {
 }
 
 export function isSpeechSupported() {
+  if (isAzureSpeechConfigured()) return true;
   if (hasNativeAndroidTts()) return true;
   return (
     typeof window !== 'undefined' &&
@@ -151,6 +185,8 @@ export function isSpeechSupported() {
 }
 
 export function stopSpeech() {
+  speechGeneration += 1;
+  stopAzurePlayback();
   nativePending.clear();
   try {
     if (hasNativeAndroidTts()) {
@@ -168,30 +204,7 @@ export function stopSpeech() {
   }
 }
 
-function pickVoiceForSpeaker(speaker) {
-  try {
-    const voices = window.speechSynthesis.getVoices() || [];
-    const english = voices.filter(v => /^en/i.test(v.lang));
-    const pool = english.length > 0 ? english : voices;
-    if (pool.length === 0) return null;
-    if (speaker === 'Tutor' && pool.length > 1) return pool[1];
-    return pool[0];
-  } catch {
-    return null;
-  }
-}
-
-/** Speak a single utterance using Native Android TextToSpeech on APK or Web Speech API on desktop/browser. */
-export function speakSegment({ text, rate = 1, speaker = 'Narrator', onEnd, onError }) {
-  if (!isSpeechSupported()) {
-    onError?.(new Error('Text-to-Speech is not available on this device browser.'));
-    return null;
-  }
-  stopSpeech();
-  const cleanText = stripForSpeech(text);
-  const safeRate = Math.max(0.5, Math.min(2.0, Number(rate) || 1));
-  const pitch = speaker === 'Tutor' ? 0.9 : speaker === 'Host' ? 1.08 : 1.0;
-
+function speakLocalFallback({ cleanText, safeRate, pitch, speaker, onEnd, onError }) {
   if (hasNativeAndroidTts()) {
     ensureNativeCallbackRegistered();
     const id = `bai-tts-${++nativeSeq}-${Date.now()}`;
@@ -203,6 +216,15 @@ export function speakSegment({ text, rate = 1, speaker = 'Narrator', onEnd, onEr
       onError?.(err);
     }
     return { nativeId: id };
+  }
+
+  if (
+    typeof window === 'undefined' ||
+    !('speechSynthesis' in window) ||
+    typeof SpeechSynthesisUtterance === 'undefined'
+  ) {
+    onError?.(new Error('Text-to-Speech is not available offline on this browser.'));
+    return null;
   }
 
   const utt = new SpeechSynthesisUtterance(cleanText);
@@ -218,4 +240,69 @@ export function speakSegment({ text, rate = 1, speaker = 'Narrator', onEnd, onEr
   };
   window.speechSynthesis.speak(utt);
   return utt;
+}
+
+/**
+ * Speak a single utterance.
+ * Uses Azure Neural HD voices when configured + online, with seamless automatic fallback
+ * to Native Android TTS or Web Speech API when offline or unconfigured.
+ */
+export function speakSegment({ text, rate = 1, speaker = 'Narrator', onEnd, onError }) {
+  if (!isSpeechSupported()) {
+    onError?.(new Error('Text-to-Speech is not available on this device browser.'));
+    return null;
+  }
+  stopSpeech();
+  const gen = speechGeneration;
+  const cleanText = stripForSpeech(text);
+  const safeRate = Math.max(0.5, Math.min(2.0, Number(rate) || 1));
+  const pitch = speaker === 'Tutor' ? 0.9 : speaker === 'Host' ? 1.08 : 1.0;
+
+  const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
+  if (isAzureSpeechConfigured() && isOnline && typeof Audio !== 'undefined') {
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    activeAzureAbort = ctrl;
+    synthesizeAzureSpeech({
+      text: cleanText,
+      speaker,
+      rate: safeRate,
+      signal: ctrl?.signal || null,
+    })
+      .then(res => {
+        if (gen !== speechGeneration) return;
+        if (!res?.ok || !res.blob) {
+          speakLocalFallback({ cleanText, safeRate, pitch, speaker, onEnd, onError });
+          return;
+        }
+        const url = URL.createObjectURL(res.blob);
+        activeAzureUrl = url;
+        const audio = new Audio(url);
+        activeAzureAudio = audio;
+        audio.onended = () => {
+          if (gen !== speechGeneration) return;
+          stopAzurePlayback();
+          onEnd?.();
+        };
+        audio.onerror = () => {
+          if (gen !== speechGeneration) return;
+          stopAzurePlayback();
+          speakLocalFallback({ cleanText, safeRate, pitch, speaker, onEnd, onError });
+        };
+        const playPromise = audio.play();
+        if (playPromise && typeof playPromise.catch === 'function') {
+          playPromise.catch(() => {
+            if (gen !== speechGeneration) return;
+            stopAzurePlayback();
+            speakLocalFallback({ cleanText, safeRate, pitch, speaker, onEnd, onError });
+          });
+        }
+      })
+      .catch(() => {
+        if (gen !== speechGeneration) return;
+        speakLocalFallback({ cleanText, safeRate, pitch, speaker, onEnd, onError });
+      });
+    return { azureStreaming: true };
+  }
+
+  return speakLocalFallback({ cleanText, safeRate, pitch, speaker, onEnd, onError });
 }

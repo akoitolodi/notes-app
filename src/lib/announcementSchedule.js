@@ -73,10 +73,17 @@ function hasWordBoundaryMatch(haystackLower, needleLower) {
   return new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`, 'i').test(haystackLower);
 }
 
+const GENERIC_DEPT_PREFIXES = new Set([
+  'gec', 'ge', 'cs', 'it', 'is', 'bsit', 'bscs', 'pe', 'pathfit', 'nstp',
+  'math', 'eng', 'fil', 'sci', 'hum', 'soc', 'ed', 'ba', 'acct', 'elec',
+  'fildis', 'lit', 'natsci', 'course', 'subj', 'subject', 'class', 'sec',
+]);
+
 /**
  * Score how strongly an announcement belongs to a Course record.
  * Strict rules prevent cross-course bleeding:
  * - Section mismatch (e.g. A vs C) disqualifies immediately.
+ * - Generic department prefixes alone (GEC, CS, IT, PE, NSTP, etc.) NEVER match another subject.
  * - Substring matches require >=4 alnum chars or clean word boundaries.
  * - Instructor alone NEVER creates a match (tie-breaker bonus only).
  */
@@ -142,31 +149,45 @@ function scoreCourseMatch(announcement, course) {
 
     if (
       alphaJoined.length >= 2 &&
+      !GENERIC_DEPT_PREFIXES.has(alphaJoined) &&
       (titleInitials === alphaJoined ||
         titleInitialsNoTrailingNum === alphaJoined ||
-        (firstAlpha.length >= 2 && titleInitialsNoTrailingNum === firstAlpha))
+        (firstAlpha.length >= 2 && !GENERIC_DEPT_PREFIXES.has(firstAlpha) && titleInitialsNoTrailingNum === firstAlpha))
     ) {
       score += 52;
     } else if (cWords.length >= 2) {
-      let tokenHits = 0;
-      for (const cw of cWords) {
-        if (/^\d+$/.test(cw)) continue;
-        if (cw.length < 3) continue;
-        if (titleWords.some(tw => tw === cw || tw.startsWith(cw))) {
-          tokenHits += 1;
-        } else if (cw.length >= 4 && titleWords.some(tw => tw.startsWith(cw.slice(0, 4)))) {
-          tokenHits += 0.6;
+      const alphaWords = cWords.filter(w => !/^\d+$/.test(w) && w.length >= 3);
+      const specificCourseWords = alphaWords.filter(w => !GENERIC_DEPT_PREFIXES.has(w));
+      const titleDigits = parsed.title.match(/\d+/g) || [];
+      const digitHit = cDigits.length > 0 && titleDigits.some(d => cDigits.includes(d));
+
+      let specificHits = 0;
+      let prefixHits = 0;
+      for (const cw of alphaWords) {
+        const matched =
+          titleWords.some(tw => tw === cw || tw.startsWith(cw)) ||
+          (cw.length >= 4 && titleWords.some(tw => tw.startsWith(cw.slice(0, 4))));
+        if (!matched) continue;
+        if (GENERIC_DEPT_PREFIXES.has(cw)) {
+          prefixHits += 1;
+        } else {
+          specificHits += titleWords.some(tw => tw === cw || tw.startsWith(cw)) ? 1 : 0.6;
         }
       }
-      if (tokenHits >= 1) {
-        score += 36 * tokenHits;
-      } else if (
-        firstAlpha.length >= 3 &&
-        titleWords.some(tw => tw.startsWith(firstAlpha))
-      ) {
-        score += 38;
+
+      // If course has a distinguishing subject token (e.g. "ART" in "GEC ART"), never match on "GEC" alone ("GEC COM")!
+      if (specificCourseWords.length > 0) {
+        if (specificHits >= 1 || (prefixHits >= 1 && digitHit)) {
+          score += 36 * Math.max(1, specificHits);
+        }
+      } else if (prefixHits >= 1 && (cDigits.length === 0 || digitHit)) {
+        score += 36 * prefixHits;
       }
-    } else if (firstAlpha.length >= 3 && titleWords.some(tw => tw.startsWith(firstAlpha))) {
+    } else if (
+      firstAlpha.length >= 3 &&
+      !GENERIC_DEPT_PREFIXES.has(firstAlpha) &&
+      titleWords.some(tw => tw.startsWith(firstAlpha))
+    ) {
       score += 38;
     }
 

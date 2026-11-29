@@ -5,6 +5,7 @@
  */
 import { aiText, aiTextStream, aiVision } from './aiCore';
 import { getReasonModel, getExplainStyle } from './aiConfig';
+import { isAzureOcrConfigured, ocrImageWithAzure } from './azureServices';
 import { extractRelevantLines, retrieveCrossNoteContext } from './localRag';
 import { runMultiSourceResearch } from './research';
 import { getChatModeDirective } from './noteModes';
@@ -518,6 +519,18 @@ export async function ocrImage(arg, legacySignal = null) {
       ? { imageDataUrl: arg, subject: '', signal: legacySignal }
       : arg || {};
   const { imageDataUrl, subject = '', signal = legacySignal } = opts;
+
+  if (isAzureOcrConfigured()) {
+    try {
+      const azureText = await ocrImageWithAzure(imageDataUrl, { signal });
+      if (azureText && azureText.trim()) {
+        return cleanOcrText(azureText);
+      }
+    } catch (err) {
+      if (err?.message === 'Cancelled') throw err;
+      // Seamless fallback to Vision LLM below
+    }
+  }
 
   const sys =
     'You are an OCR assistant. Transcribe ALL visible handwritten or printed text from the image accurately, preserving natural line breaks. STRICT FORMATTING RULE: Output CLEAN PLAIN TEXT ONLY. Do NOT use Markdown syntax such as #, ##, **, *, __, backticks (`), or ``` code fences. Only use a plain hyphen "-" at the start of a line if the image itself has bullet points. Never invent content or add introductory text.';

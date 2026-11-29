@@ -1016,6 +1016,95 @@ export async function applySyllabusToWorkspace({
   return { syllabus: updated, course, folder, eventsAdded };
 }
 
+const SYLLABUS_DETECT_RE =
+  /\b(syllabus|course\s+outline|course\s+guide|grading\s+system|course\s+calendar|schedule\s+of\s+topics|learning\s+plan|obe\s+syllabus|course\s+description|class\s+policies)\b/i;
+
+/** Return true if a course material or note looks like a course syllabus / outline. */
+export function detectSyllabusMaterial(item) {
+  if (!item) return false;
+  const hay = `${item.title || ''} ${item.fileName || ''} ${String(item.text || item.rawMarkdown || item.body || '').slice(0, 600)}`;
+  return SYLLABUS_DETECT_RE.test(hay);
+}
+
+/**
+ * Scan the user's already-imported courses, courseMaterials, and non-vault notes in Notes by Bai
+ * so AI Syllabus Studio can generate a semester roadmap directly without re-fetching Canvas.
+ */
+export function scanLocalCoursesForSyllabus({
+  courses = [],
+  materials = [],
+  notes = [],
+  folders = [],
+  maxChars = 14000,
+} = {}) {
+  const lockedFolderIds = new Set(
+    (folders || [])
+      .filter(f => !f || f.locked || f.isSystemVault || f.isDecoyVault || f.mode === 'vault')
+      .map(f => f?.id)
+      .filter(id => id != null)
+  );
+  const safeNotes = (notes || []).filter(
+    n => n && !n.trashed && n.mode !== 'vault' && !lockedFolderIds.has(n.folderId)
+  );
+  const activeCourses = (courses || []).filter(c => c && !c.archived);
+
+  return activeCourses.map(course => {
+    const cMats = (materials || []).filter(m => m && m.courseId === course.id);
+    const codeNorm = String(course.code || '').trim().toLowerCase();
+    const nameNorm = String(course.name || '').trim().toLowerCase();
+    const nickNorm = String(course.nickname || '').trim().toLowerCase();
+
+    const cNotes = safeNotes.filter(n => {
+      if (course.folderId != null && n.folderId === course.folderId) return true;
+      const subj = String(n.subject || '').trim().toLowerCase();
+      if (!subj) return false;
+      return (codeNorm && subj === codeNorm) || (nameNorm && subj === nameNorm) || (nickNorm && subj === nickNorm);
+    });
+
+    const syllabusMats = cMats.filter(detectSyllabusMaterial);
+    const syllabusNotes = cNotes.filter(detectSyllabusMaterial);
+    const syllabusDetected = syllabusMats.length > 0 || syllabusNotes.length > 0;
+    const syllabusFileTitle =
+      syllabusMats[0]?.title || syllabusMats[0]?.fileName || syllabusNotes[0]?.title || '';
+
+    const parts = [
+      `Course: ${course.code ? `${course.code} — ` : ''}${course.name || course.nickname || 'Course'}`,
+    ];
+
+    // Prioritize explicitly detected syllabus documents first
+    const orderedMats = [
+      ...syllabusMats,
+      ...cMats.filter(m => !syllabusMats.includes(m)),
+    ];
+    for (const m of orderedMats) {
+      const mText = String(m.rawMarkdown || m.text || '').trim();
+      const label = m.title || m.fileName || 'Material';
+      parts.push(`[Course File: ${label}]\n${mText ? mText.slice(0, 5000) : label}`);
+    }
+
+    const orderedNotes = [
+      ...syllabusNotes,
+      ...cNotes.filter(n => !syllabusNotes.includes(n)),
+    ];
+    for (const n of orderedNotes) {
+      const nBody = String(n.body || '').trim();
+      parts.push(`[Note: ${n.title || 'Untitled'}]\n${nBody.slice(0, 1200)}`);
+    }
+
+    const combinedText = parts.join('\n\n').slice(0, maxChars);
+
+    return {
+      course,
+      materialsCount: cMats.length,
+      notesCount: cNotes.length,
+      totalSources: cMats.length + cNotes.length,
+      syllabusDetected,
+      syllabusFileTitle,
+      combinedText,
+    };
+  });
+}
+
 export {
   saveSyllabus,
   updateSyllabusTopicState,

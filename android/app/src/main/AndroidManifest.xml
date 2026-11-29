@@ -108,6 +108,18 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
+
+        <receiver
+            android:name=".BaiHomeWidgetProvider"
+            android:exported="true"
+            android:label="Notes by Bai Study Desk">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/bai_home_widget_info" />
+        </receiver>
     </application>
 
     <!-- Minimal required permissions -->

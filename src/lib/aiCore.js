@@ -297,9 +297,10 @@ export async function aiTextStream({
       const effectiveMax = computeEffectiveMaxTokens(c.model, maxTokens, useReasoning, attempt > 0);
       const tStart = Date.now();
       try {
+        const reqTarget = buildProviderChatRequest(c);
         const result = await streamRequest({
-          url: `${c.baseUrl}/chat/completions`,
-          headers: { Authorization: `Bearer ${c.key}`, 'Content-Type': 'application/json' },
+          url: reqTarget.url,
+          headers: reqTarget.headers,
           bodyObj: { model: c.model, messages: reqMessages, temperature: 0.4, max_tokens: effectiveMax, stream: true },
           timeoutMs: effectiveTimeoutMs,
           firstByteTimeoutMs: ttftWatchdogMs,
@@ -548,6 +549,48 @@ function buildHttpError(status, body) {
   return err;
 }
 
+/** Build endpoint URL & auth headers cleanly for standard OpenAI-compatible OR Azure OpenAI / Foundry endpoints. */
+export function buildProviderChatRequest(candidate = {}) {
+  const rawBase = String(candidate.baseUrl || '').trim().replace(/\/+$/, '');
+  const key = String(candidate.key || '').trim();
+  const isAzureDeployment =
+    /\.openai\.azure\.com|\.cognitiveservices\.azure\.com/i.test(rawBase) &&
+    /\/deployments\//i.test(rawBase);
+  const isAzureHost =
+    isAzureDeployment ||
+    /\.azure\.com|\.services\.ai\.azure\.com/i.test(rawBase) ||
+    candidate.providerId === 'azure';
+
+  if (isAzureDeployment) {
+    const apiVer = candidate.apiVersion || '2024-10-21';
+    const baseWithPath = /\/chat\/completions$/i.test(rawBase)
+      ? rawBase
+      : `${rawBase}/chat/completions`;
+    const url = /api-version=/i.test(baseWithPath)
+      ? baseWithPath
+      : `${baseWithPath}?api-version=${encodeURIComponent(apiVer)}`;
+    return {
+      url,
+      headers: {
+        'api-key': key,
+        'Content-Type': 'application/json',
+      },
+    };
+  }
+
+  const url = /\/chat\/completions$/i.test(rawBase)
+    ? rawBase
+    : `${rawBase}/chat/completions`;
+  const headers = {
+    Authorization: `Bearer ${key}`,
+    'Content-Type': 'application/json',
+  };
+  if (isAzureHost && key) {
+    headers['api-key'] = key;
+  }
+  return { url, headers };
+}
+
 async function termuxChat(messages, maxTokens, timeoutMs, modelOverride = null, signal = null) {
   const apiBase = getApiBase();
   const ctrl = createAbortController(timeoutMs, signal);
@@ -584,9 +627,10 @@ async function termuxChat(messages, maxTokens, timeoutMs, modelOverride = null, 
 async function directSingleCall(candidate, messages, maxTokens, timeoutMs, signal = null) {
   const ctrl = createAbortController(timeoutMs, signal);
   try {
-    const res = await fetch(`${candidate.baseUrl}/chat/completions`, {
+    const reqTarget = buildProviderChatRequest(candidate);
+    const res = await fetch(reqTarget.url, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${candidate.key}`, 'Content-Type': 'application/json' },
+      headers: reqTarget.headers,
       body: JSON.stringify({ model: candidate.model, messages, temperature: 0.4, max_tokens: maxTokens }),
       signal: ctrl.signal,
     });

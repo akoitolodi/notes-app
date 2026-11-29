@@ -1,0 +1,389 @@
+import 'fake-indexeddb/auto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, it, expect, beforeEach } from 'vitest';
+
+import {
+  sanitizeCalendarLine,
+  sanitizeCalendarTitle,
+  sanitizeSchoolName,
+  parseSchoolCalendarText,
+} from '../src/lib/schoolCalendar';
+import { dedupeOcrLines } from '../src/lib/imageTileOcr';
+import { resolveAnnouncementCourse } from '../src/lib/announcementSchedule';
+import { matchCanvasCourseToLocal, filterCanvasCoursesByTerm } from '../src/lib/canvasFiles';
+import { detectSyllabusMaterial, scanLocalCoursesForSyllabus } from '../src/lib/syllabusEngine';
+import {
+  buildAzureSsml,
+  synthesizeAzureSpeech,
+  ocrImageWithAzure,
+} from '../src/lib/azureServices';
+import { buildProviderChatRequest } from '../src/lib/aiCore';
+import { PROVIDERS } from '../src/lib/aiConfig';
+import {
+  buildSafeCloudBackupPayload,
+  publishBaiDropGist,
+  fetchBaiDropGist,
+} from '../src/lib/githubSync';
+import { APP_VERSION, compareSemver, checkForAppUpdate } from '../src/lib/appUpdater';
+import { buildWidgetSnapshot } from '../src/lib/widgetBridge';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const root = path.resolve(__dirname, '..');
+
+describe('v3.0.0 — 1. Calendar AI Prose & Blockquote Bleed Sanitizer', () => {
+  it('strips Markdown > quotes, intro prose, and parenthetical AI guesses cleanly', () => {
+    expect(sanitizeCalendarLine('> Midterm Examination')).toBe('Midterm Examination');
+    expect(sanitizeCalendarLine('The image is an academic calendar for "HOLY NAME UNIVERSITY"')).toBe('');
+    expect(sanitizeCalendarTitle('> Eidul Fiter (Looks like "Eidul Fiter")')).toBe('Eidul Fiter');
+    expect(sanitizeSchoolName('The image is an academic calendar for "LILY NAME UNIVERSITY" for the aca')).toBe(
+      'LILY NAME UNIVERSITY'
+    );
+    expect(sanitizeSchoolName('The image shows a university calendar')).toBe('Academic Calendar');
+  });
+
+  it('dedupeOcrLines drops > blockquote markers and conversational AI preambles', () => {
+    const merged = dedupeOcrLines([
+      'The image is an academic calendar:\n> FIRST SEMESTER\n> Nov 23 Midterm Exam',
+      '> Nov 23 Midterm Exam\nDec 19 Last school day',
+    ]);
+    expect(merged).not.toContain('>');
+    expect(merged).not.toMatch(/The image is/i);
+    expect(merged).toContain('Nov 23 Midterm Exam');
+    expect(merged).toContain('Dec 19 Last school day');
+  });
+
+  it('parseSchoolCalendarText ignores AI prose preamble and extracts quoted university name cleanly', () => {
+    const raw = `
+The image is an academic calendar for "HOLY NAME UNIVERSITY" for the aca
+> FIRST SEMESTER
+> AY 2026-2027
+> Nov 23–27 Midterm Examination
+> Dec 19 Last school day (Looks like "Last school day")
+    `.trim();
+    const parsed = parseSchoolCalendarText(raw);
+    expect(parsed.schoolName).toBe('HOLY NAME UNIVERSITY');
+    expect(parsed.events.length).toBeGreaterThanOrEqual(2);
+    expect(parsed.events.some(e => e.title === 'Midterm Examination')).toBe(true);
+    expect(parsed.events.some(e => e.title === 'Last school day')).toBe(true);
+    for (const ev of parsed.events) {
+      expect(ev.title).not.toContain('>');
+      expect(ev.title).not.toMatch(/Looks like/i);
+    }
+  });
+});
+
+describe('v3.0.0 — 2. Strict Canvas Course Matching & Current-Term Filtering', () => {
+  it('never matches GEC COM (past semester) to GEC ART on shared GEC prefix alone', () => {
+    const localCourses = [
+      { id: 1, code: 'GEC ART', name: 'Art Appreciation', archived: false },
+      { id: 2, code: 'IPT 101', name: 'Integrative Programming', archived: false },
+    ];
+
+    const gecComMatch = resolveAnnouncementCourse({ course: 'GEC COM - Purposive Communication' }, localCourses);
+    expect(gecComMatch).toBeNull();
+
+    const gecArtCanvas = { id: 99, course_code: 'GEC COM', name: 'GEC COM - Communication' };
+    expect(matchCanvasCourseToLocal(gecArtCanvas, localCourses)).toBeNull();
+
+    // Exact/valid subject STILL matches accurately
+    const validArt = matchCanvasCourseToLocal({ id: 100, course_code: 'GEC ART', name: 'Art Appreciation' }, localCourses);
+    expect(validArt?.id).toBe(1);
+
+    const validIpt = resolveAnnouncementCourse({ course: 'IPT 101' }, localCourses);
+    expect(validIpt?.course?.id).toBe(2);
+  });
+
+  it('filterCanvasCoursesByTerm hides concluded / older-term courses by default unless includePastTerms=true', () => {
+    const nowMs = Date.parse('2026-11-29T00:00:00Z');
+    const courses = [
+      {
+        id: 1,
+        name: 'GEC COM - Purposive Communication',
+        enrollment_term_id: 10,
+        term: { id: 10, name: '1st Sem 2025-2026', end_at: '2026-05-30T00:00:00Z' },
+      },
+      {
+        id: 2,
+        name: 'GEC ART - Art Appreciation',
+        enrollment_term_id: 12,
+        term: { id: 12, name: '1st Sem 2026-2027', end_at: '2027-03-30T00:00:00Z' },
+      },
+      {
+        id: 3,
+        name: 'IPT 101',
+        enrollment_term_id: 11,
+        term: { id: 11, name: 'Summer 2026', end_at: null },
+      },
+    ];
+
+    const currentOnly = filterCanvasCoursesByTerm(courses, { includePastTerms: false, nowMs });
+    expect(currentOnly.activeCourses.map(c => c.id)).toEqual([2]);
+    expect(currentOnly.pastCoursesCount).toBe(2);
+    expect(currentOnly.latestTermName).toBe('1st Sem 2026-2027');
+
+    const withPast = filterCanvasCoursesByTerm(courses, { includePastTerms: true, nowMs });
+    expect(withPast.activeCourses.length).toBe(3);
+  });
+});
+
+describe('v3.0.0 — 3. Syllabus Studio Local Course Scanner & Vault Isolation', () => {
+  it('scans local courses, flags Syllabus detected, counts files+notes, and strictly excludes Vault folders', () => {
+    expect(detectSyllabusMaterial({ title: 'CS201 Course Syllabus 2026.pdf' })).toBe(true);
+    expect(detectSyllabusMaterial({ title: 'Random Meme.png', text: 'hello' })).toBe(false);
+
+    const folders = [
+      { id: 10, name: 'CS 201', locked: false, mode: 'study' },
+      { id: 99, name: 'Secret Vault', locked: true, isSystemVault: true, mode: 'vault' },
+    ];
+    const courses = [
+      { id: 1, code: 'CS 201', name: 'Data Structures', folderId: 10, archived: false },
+    ];
+    const materials = [
+      { courseId: 1, title: 'Week 1 Lecture', text: 'Arrays & Linked Lists' },
+      { courseId: 1, title: 'CS201 Syllabus & Grading System', text: 'Week 1 Trees Week 2 Graphs' },
+    ];
+    const notes = [
+      { id: 5, folderId: 10, title: 'Trees Note', body: 'Binary tree traversal', mode: 'study', trashed: false },
+      { id: 6, folderId: 99, title: 'SECRET_PIN_NOTE', body: 'PRIVATE_VAULT_SECRET', mode: 'vault', trashed: false },
+    ];
+
+    const scanned = scanLocalCoursesForSyllabus({ courses, materials, notes, folders });
+    expect(scanned.length).toBe(1);
+    expect(scanned[0].materialsCount).toBe(2);
+    expect(scanned[0].notesCount).toBe(1);
+    expect(scanned[0].syllabusDetected).toBe(true);
+    expect(scanned[0].syllabusFileTitle).toContain('Syllabus');
+    expect(scanned[0].combinedText).not.toContain('PRIVATE_VAULT_SECRET');
+    expect(scanned[0].combinedText.indexOf('CS201 Syllabus')).toBeLessThan(
+      scanned[0].combinedText.indexOf('Week 1 Lecture')
+    );
+  });
+});
+
+describe('v3.0.0 — 4. Azure Student Pack (Speech TTS, Document OCR & Foundry)', () => {
+  it('builds safe escaped SSML with clamped prosody rates', () => {
+    const ssml = buildAzureSsml({ text: 'A & B < C', voice: 'en-PH-RosaNeural', rate: 1.5 });
+    expect(ssml).toContain('xml:lang="en-PH"');
+    expect(ssml).toContain('name="en-PH-RosaNeural"');
+    expect(ssml).toContain('rate="+50%"');
+    expect(ssml).toContain('A &amp; B &lt; C');
+  });
+
+  it('synthesizeAzureSpeech returns clean fallback error when unconfigured and calls Azure REST when configured', async () => {
+    const emptyRes = await synthesizeAzureSpeech({ text: 'Hello', config: { key: '', region: '' } });
+    expect(emptyRes.ok).toBe(false);
+
+    let capturedUrl = '';
+    let capturedHeaders = {};
+    const mockFetch = async (url, init) => {
+      capturedUrl = url;
+      capturedHeaders = init.headers;
+      return {
+        ok: true,
+        blob: async () => new Blob(['mp3data'], { type: 'audio/mpeg' }),
+      };
+    };
+
+    const okRes = await synthesizeAzureSpeech({
+      text: 'Test audio',
+      speaker: 'Tutor',
+      rate: 1.25,
+      config: {
+        key: 'az-test-key',
+        region: 'southeastasia',
+        voiceHost: 'en-PH-RosaNeural',
+        voiceTutor: 'en-PH-JamesNeural',
+      },
+      fetchImpl: mockFetch,
+    });
+    expect(okRes.ok).toBe(true);
+    expect(capturedUrl).toBe('https://southeastasia.tts.speech.microsoft.com/cognitiveservices/v1');
+    expect(capturedHeaders['Ocp-Apim-Subscription-Key']).toBe('az-test-key');
+    expect(okRes.voice).toBe('en-PH-JamesNeural');
+  });
+
+  it('ocrImageWithAzure submits bytes & polls Operation-Location for crisp text', async () => {
+    let step = 0;
+    const mockFetch = async url => {
+      step += 1;
+      if (step === 1) {
+        expect(url).toContain('/documentintelligence/documentModels/prebuilt-read:analyze');
+        return {
+          ok: true,
+          status: 202,
+          headers: { get: k => (k.toLowerCase() === 'operation-location' ? 'https://ocr.test/ops/1' : '') },
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          status: 'succeeded',
+          analyzeResult: {
+            pages: [{ lines: [{ content: 'FIRST SEMESTER' }, { content: 'Nov 23 Midterm Exam' }] }],
+          },
+        }),
+      };
+    };
+
+    const txt = await ocrImageWithAzure('data:image/jpeg;base64,SGVsbG8=', {
+      config: { key: 'ocr-key', endpoint: 'https://myocr.cognitiveservices.azure.com' },
+      fetchImpl: mockFetch,
+      pollIntervalMs: 1,
+    });
+    expect(txt).toBe('FIRST SEMESTER\nNov 23 Midterm Exam');
+  });
+
+  it('PROVIDERS.azure exists while openai/deepseek remain absent, and buildProviderChatRequest formats Azure Deployment URLs cleanly', () => {
+    expect(PROVIDERS.azure).toBeDefined();
+    expect(PROVIDERS.openai).toBeUndefined();
+    expect(PROVIDERS.deepseek).toBeUndefined();
+
+    const azReq = buildProviderChatRequest({
+      providerId: 'azure',
+      baseUrl: 'https://stud.openai.azure.com/openai/deployments/gpt-4o-mini',
+      key: 'azk',
+      apiVersion: '2024-10-21',
+    });
+    expect(azReq.url).toBe('https://stud.openai.azure.com/openai/deployments/gpt-4o-mini/chat/completions?api-version=2024-10-21');
+    expect(azReq.headers['api-key']).toBe('azk');
+
+    const stdReq = buildProviderChatRequest({
+      providerId: 'groq',
+      baseUrl: 'https://api.groq.com/openai/v1',
+      key: 'gsk_test',
+    });
+    expect(stdReq.url).toBe('https://api.groq.com/openai/v1/chat/completions');
+    expect(stdReq.headers.Authorization).toBe('Bearer gsk_test');
+  });
+});
+
+describe('v3.0.0 — 5. GitHub Gist Cloud Backup, Vault Exclusion & In-App Updater', () => {
+  beforeEach(() => {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.clear();
+    }
+  });
+
+  it('buildSafeCloudBackupPayload strictly excludes locked, Vault, Decoy Vault & trashed items', () => {
+    const payload = buildSafeCloudBackupPayload({
+      folders: [
+        { id: 1, name: 'Algorithms', mode: 'study', locked: false },
+        { id: 2, name: 'Hidden Vault', mode: 'vault', locked: true, isSystemVault: true },
+        { id: 3, name: 'Decoy', mode: 'vault', locked: true, isDecoyVault: true },
+      ],
+      notes: [
+        { id: 11, folderId: 1, title: 'Sorting Notes', body: 'QuickSort O(n log n)', trashed: false },
+        { id: 12, folderId: 1, title: 'Old Trash', body: 'Trash secret', trashed: true },
+        { id: 13, folderId: 2, title: 'Bank PINs', body: 'TOP_SECRET_1234', mode: 'vault', trashed: false },
+        { id: 14, folderId: 3, title: 'Decoy Note', body: 'DECOY_TEXT', mode: 'vault', trashed: false },
+      ],
+    });
+
+    expect(payload.folders.map(f => f.name)).toEqual(['Algorithms']);
+    expect(payload.notes.map(n => n.title)).toEqual(['Sorting Notes']);
+    expect(JSON.stringify(payload)).not.toContain('TOP_SECRET_1234');
+    expect(JSON.stringify(payload)).not.toContain('DECOY_TEXT');
+  });
+
+  it('publishBaiDropGist & fetchBaiDropGist round-trip BAIGIST: share links without requiring reader token', async () => {
+    const bundle = {
+      format: 'notes-by-bai',
+      version: 1,
+      note: { title: 'OS Processes', body: 'PCB & Threads', flashcards: [], quiz: [] },
+    };
+    let savedJson = '';
+    const mockFetch = async (url, init = {}) => {
+      if (init.method === 'POST') {
+        savedJson = JSON.parse(init.body).files['share.bai.json'].content;
+        return {
+          ok: true,
+          json: async () => ({ id: 'abc123def456', html_url: 'https://gist.github.com/abc123def456' }),
+        };
+      }
+      expect(url).toContain('/gists/abc123def456');
+      return {
+        ok: true,
+        json: async () => ({ files: { 'share.bai.json': { content: savedJson } } }),
+      };
+    };
+
+    const pub = await publishBaiDropGist(bundle, { token: 'ghp_test', fetchImpl: mockFetch });
+    expect(pub.code).toBe('BAIGIST:abc123def456');
+
+    const downloaded = await fetchBaiDropGist(pub.code, { fetchImpl: mockFetch });
+    expect(JSON.parse(downloaded).note.title).toBe('OS Processes');
+  });
+
+  it('compareSemver & checkForAppUpdate detect newer GitHub release APK accurately', async () => {
+    expect(APP_VERSION).toBe('3.0.0');
+    expect(compareSemver('3.0.0', '2.7.1')).toBe(1);
+    expect(compareSemver('2.7.1', '3.0.0')).toBe(-1);
+    expect(compareSemver('v3.0.0', '3.0.0')).toBe(0);
+
+    const upd = await checkForAppUpdate({
+      currentVersion: '2.7.1',
+      fetchImpl: async () => ({
+        ok: true,
+        json: async () => ({
+          tag_name: 'v3.0.0',
+          name: 'Notes by Bai v3.0.0',
+          body: 'Student Pack Release',
+          html_url: 'https://github.com/akoitolodi/notes-app/releases/tag/v3.0.0',
+          assets: [{ name: 'Notes-by-Bai-v3.0.0.apk', browser_download_url: 'https://example.com/app.apk' }],
+        }),
+      }),
+    });
+    expect(upd.hasUpdate).toBe(true);
+    expect(upd.downloadUrl).toBe('https://example.com/app.apk');
+  });
+});
+
+describe('v3.0.0 — 6. Native Android Home Screen Widget & Liquid Glass Scrim', () => {
+  it('buildWidgetSnapshot formats clean non-vault counts and class info', () => {
+    const snap = buildWidgetSnapshot({
+      nextClass: { subject: 'IPT 101', startTime: '1:00 PM – 2:30 PM', room: 'Lab 2' },
+      gecBadge: 'Set A: F2F',
+      dueTodayCount: 3,
+      unreadAnnCount: 2,
+      newFilesCount: 5,
+    });
+    expect(snap.nextClassTitle).toBe('IPT 101');
+    expect(snap.nextClassMeta).toContain('Lab 2');
+    expect(snap.dueTodayCount).toBe(3);
+    expect(snap.newFilesCount).toBe(5);
+  });
+
+  it('registers BaiHomeWidgetProvider in AndroidManifest, MainActivity & res/layout cleanly', () => {
+    const manifest = fs.readFileSync(path.join(root, 'android/app/src/main/AndroidManifest.xml'), 'utf8');
+    expect(manifest).toContain('BaiHomeWidgetProvider');
+    expect(manifest).toContain('APPWIDGET_UPDATE');
+
+    const mainJava = fs.readFileSync(
+      path.join(root, 'android/app/src/main/java/com/philipjohn/aiclassnotes/MainActivity.java'),
+      'utf8'
+    );
+    expect(mainJava).toContain('BaiNativeWidget');
+    expect(mainJava).toContain('updateWidgetData');
+
+    const widgetJava = fs.readFileSync(
+      path.join(root, 'android/app/src/main/java/com/philipjohn/aiclassnotes/BaiHomeWidgetProvider.java'),
+      'utf8'
+    );
+    expect(widgetJava).toContain('AppWidgetProvider');
+    expect(widgetJava).toContain('widget_bai_home');
+
+    const layoutXml = fs.readFileSync(
+      path.join(root, 'android/app/src/main/res/layout/widget_bai_home.xml'),
+      'utf8'
+    );
+    expect(layoutXml).toContain('widget_next_title');
+    expect(layoutXml).toContain('widget_due_count');
+
+    const css = fs.readFileSync(path.join(root, 'src/styles.css'), 'utf8');
+    expect(css).toContain('cal-cell-rich');
+    expect(css).toContain('cal-month-timeline');
+  });
+});

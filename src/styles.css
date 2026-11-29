@@ -8071,13 +8071,19 @@ a:hover {
 :root[data-surface^='glass-'] .navbar,
 :root[data-surface^='glass-'] .navbar.navbar-home,
 :root[data-surface^='glass-'] .screen-paper .navbar {
-  background: transparent;
+  background: linear-gradient(
+    to bottom,
+    var(--bg) 0%,
+    color-mix(in srgb, var(--bg) 88%, transparent) 54%,
+    color-mix(in srgb, var(--bg) 32%, transparent) 84%,
+    transparent 100%
+  );
   border-bottom: none;
   box-shadow: none;
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
   pointer-events: none;
-  padding: calc(8px + var(--safe-top)) var(--gutter) 8px;
+  padding: calc(8px + var(--safe-top)) var(--gutter) 12px;
 }
 :root[data-surface^='glass-'] .navbar > * {
   pointer-events: auto;
@@ -11661,4 +11667,180 @@ a:hover {
 .ann-card-body code {
   overflow-wrap: anywhere;
   word-break: break-word;
+}
+
+/* v3.0.0 — Rich Calendar Grid & Month Events Timeline + Canvas Inline Link + Syllabus Course Scanner */
+.cal-cell.cal-cell-rich {
+  min-height: 52px;
+  padding: 5px 2px 4px;
+  justify-content: flex-start;
+  gap: 2px;
+}
+.cal-cell.cal-cell-rich.is-exam {
+  background: rgba(255, 55, 95, 0.11);
+  border-color: rgba(255, 55, 95, 0.24);
+}
+.cal-cell.cal-cell-rich.is-event {
+  background: rgba(88, 86, 214, 0.1);
+  border-color: rgba(88, 86, 214, 0.2);
+}
+.cal-cell.cal-cell-rich.is-break {
+  background: rgba(245, 158, 11, 0.12);
+  border-color: rgba(245, 158, 11, 0.24);
+}
+.cal-cell.cal-cell-rich.is-selected {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+.cal-cell-tag {
+  max-width: 100%;
+  padding: 1px 4px;
+  border-radius: 5px;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cal-cell-tag.kind-exam {
+  background: rgba(255, 55, 95, 0.18);
+  color: #ff4569;
+}
+.cal-cell-tag.kind-holiday,
+.cal-cell-tag.kind-no-class {
+  background: rgba(245, 158, 11, 0.18);
+  color: #d97706;
+}
+:root[data-theme='dark'] .cal-cell-tag.kind-holiday,
+:root[data-theme='dark'] .cal-cell-tag.kind-no-class {
+  color: #fbbf24;
+}
+.cal-cell-tag.kind-event,
+.cal-cell-tag.kind-milestone,
+.cal-cell-tag.kind-deadline {
+  background: rgba(88, 86, 214, 0.18);
+  color: #6366f1;
+}
+:root[data-theme='dark'] .cal-cell-tag.kind-event,
+:root[data-theme='dark'] .cal-cell-tag.kind-milestone,
+:root[data-theme='dark'] .cal-cell-tag.kind-deadline {
+  color: #a5b4fc;
+}
+.cal-cell.is-selected .cal-cell-tag {
+  background: rgba(255, 255, 255, 0.22);
+  color: var(--accent-text);
+}
+.cal-month-timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 var(--gutter);
+}
+.cal-timeline-row {
+  display: flex;
+  align-items: stretch;
+  gap: 10px;
+  padding: 11px 12px;
+  border-radius: 13px;
+  border: 1px solid var(--border-subtle);
+  background: var(--card-bg);
+  text-align: left;
+  cursor: pointer;
+  width: 100%;
+}
+.cal-timeline-rail {
+  width: 4px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+.cal-timeline-rail.cal-kind-exam { background: #ff375f; }
+.cal-timeline-rail.cal-kind-holiday,
+.cal-timeline-rail.cal-kind-no-class { background: #f59e0b; }
+.cal-timeline-rail.cal-kind-deadline { background: #0a84ff; }
+.cal-timeline-rail.cal-kind-event,
+.cal-timeline-rail.cal-kind-milestone { background: #5856d6; }
+.cal-timeline-rail.cal-kind-task { background: #28b44c; }
+.cal-timeline-date {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+.cal-timeline-kind-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  background: var(--fill);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.cal-school-edit-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle);
+  background: var(--fill);
+  color: var(--text-secondary);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.canvas-inline-link-btn {
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: var(--accent-ink);
+  font-size: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.syl-scan-card {
+  border: 1px solid var(--border-subtle);
+  border-radius: 13px;
+  padding: 10px 12px;
+  background: var(--fill);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.syl-scan-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: 11px;
+  border: 1px solid var(--border-subtle);
+  background: var(--card-bg);
+}
+.syl-detected-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  background: rgba(40, 180, 76, 0.14);
+  color: #22a344;
+}
+.audio-engine-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background: var(--accent-tint);
+  color: var(--accent-ink);
 }

@@ -345,6 +345,7 @@ export default function FoldersScreen({
         latest: anns.slice(0, 2),
       };
 
+      const cachedNewFiles = readCachedNewCanvasFileCount();
       setSummary(homeSum);
       setReviewStats(getReviewStats());
       setNotifLeadMin(getNotificationSettings().classReminderLeadMin || 10);
@@ -352,7 +353,7 @@ export default function FoldersScreen({
       setVaultMode(getVaultSessionMode());
       setCourseCount(nextCourseCount);
       setAlertSummary(alerts);
-      setNewCanvasFilesCount(readCachedNewCanvasFileCount());
+      setNewCanvasFilesCount(cachedNewFiles);
       setAnnPreview(nextAnnPreview);
       setUpNextClass(nextUpSummary);
       setTodaySchedule(nextTodaySchedule);
@@ -366,6 +367,24 @@ export default function FoldersScreen({
         todaySchedule: nextTodaySchedule,
         gecBanner: nextGecBanner,
       });
+
+      import('../lib/widgetBridge')
+        .then(m =>
+          m.pushWidgetSnapshot({
+            nextClass: nextUpSummary
+              ? {
+                  subject: nextUpSummary.code,
+                  startTime: nextUpSummary.timeRange,
+                  room: nextUpSummary.room,
+                }
+              : null,
+            gecBadge: nextGecBanner?.text || '',
+            dueTodayCount: nextDueCount,
+            unreadAnnCount: nextAnnPreview.unread || 0,
+            newFilesCount: cachedNewFiles,
+          })
+        )
+        .catch(() => {});
     } catch {
       const homeSum = await getHomeSummary().catch(() => EMPTY_SUMMARY);
       setSummary(homeSum);

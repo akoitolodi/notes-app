@@ -134,6 +134,7 @@ public class MainActivity extends BridgeActivity {
         initNativeSpeech();
         initNativeRecorder();
         initNativeCanvas();
+        initNativeWidget();
         if (getBridge() != null) {
             safeInsetWebViewListener = new WebViewListener() {
                 @Override
@@ -1781,6 +1782,43 @@ public class MainActivity extends BridgeActivity {
             if (reqId == null) return "";
             String v = canvasResultStore.remove(reqId);
             return v != null ? v : "";
+        }
+    }
+
+    private void initNativeWidget() {
+        try {
+            if (getBridge() != null && getBridge().getWebView() != null) {
+                getBridge().getWebView().addJavascriptInterface(new NativeWidgetBridge(), "BaiNativeWidget");
+            }
+        } catch (Exception ignored) {
+            // non-fatal
+        }
+    }
+
+    private final class NativeWidgetBridge {
+        @JavascriptInterface
+        public boolean isAvailable() {
+            return true;
+        }
+
+        @JavascriptInterface
+        public void updateWidgetData(final String jsonStr) {
+            if (jsonStr == null || jsonStr.isEmpty()) return;
+            try {
+                JSONObject obj = new JSONObject(jsonStr);
+                SharedPreferences sp = getSharedPreferences(BaiHomeWidgetProvider.WIDGET_PREFS, MODE_PRIVATE);
+                sp.edit()
+                    .putString(BaiHomeWidgetProvider.KEY_NEXT_TITLE, obj.optString("nextClassTitle", "No classes left today"))
+                    .putString(BaiHomeWidgetProvider.KEY_NEXT_META, obj.optString("nextClassMeta", "Open Notes by Bai"))
+                    .putString(BaiHomeWidgetProvider.KEY_GEC_BADGE, obj.optString("gecBadge", ""))
+                    .putInt(BaiHomeWidgetProvider.KEY_DUE_COUNT, Math.max(0, obj.optInt("dueTodayCount", 0)))
+                    .putInt(BaiHomeWidgetProvider.KEY_ANN_COUNT, Math.max(0, obj.optInt("unreadAnnCount", 0)))
+                    .putInt(BaiHomeWidgetProvider.KEY_FILES_COUNT, Math.max(0, obj.optInt("newFilesCount", 0)))
+                    .apply();
+                BaiHomeWidgetProvider.refreshAllWidgets(getApplicationContext());
+            } catch (Exception ignored) {
+                // never crash on malformed widget payload
+            }
         }
     }
 

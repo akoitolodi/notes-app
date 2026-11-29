@@ -27,6 +27,7 @@ import {
   stopSpeech,
   stripForSpeech,
 } from '../lib/audioStudy';
+import { isAzureSpeechConfigured } from '../lib/azureServices';
 import { useDialog } from './ui/DialogProvider';
 
 const SPEEDS = [0.85, 1, 1.25, 1.5];
@@ -253,16 +254,20 @@ export default function AudioStudySheet({
   if (!open) return null;
 
   const supported = isSpeechSupported();
+  const azureActive = isAzureSpeechConfigured();
   const currentCard = cards[cardIdx];
 
   return createPortal(
     <div className="sheet-backdrop" onClick={onClose}>
       <div className="sheet-panel audio-study-sheet" onClick={e => e.stopPropagation()}>
         <div className="sheet-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             <Headphones size={18} color="var(--accent-ink)" />
             <span className="sheet-title">
               {mode === 'cards' ? 'Hands-Free Audio Flashcards' : 'Study Commute Audio'}
+            </span>
+            <span className="audio-engine-badge">
+              {azureActive ? 'Azure Neural HD' : 'Device Voice'}
             </span>
           </div>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="Close audio player">

@@ -383,7 +383,7 @@ Return ONLY valid JSON:
         onStatus?.(`Reading GEC section ${i + 1} of ${matrixTiles.length}…`);
         const verbatim = await aiVision({
           system:
-            'Transcribe EVERY row and column of this GEC F2F/Virtual table section accurately as pipe-separated lines (Date Range | Set A | Set B).',
+            'Transcribe EVERY row and column of this GEC F2F/Virtual table section accurately as pipe-separated lines (Date Range | Set A | Set B). Output raw printed text ONLY — no Markdown ">" quote markers, no intro commentary, no parenthetical guesses.',
           user: `Section ${i + 1}/${matrixTiles.length}: Include term header, Set A / Set B subject lists, and EVERY date range row (Face-to-Face, Virtual, Midterm Exam, Holy Days, etc.) verbatim.`,
           imageDataUrl: matrixTiles[i].dataUrl,
           maxTokens: 2400,

@@ -13,6 +13,7 @@
 import { db, localDateKey } from '../store/db';
 import { aiText, aiVision } from './aiCore';
 import { extractDocument } from './docImporter';
+import { isAzureOcrConfigured, ocrImageWithAzure } from './azureServices';
 import {
   prepareHighResOcrTiles,
   renderScannedPdfToDataUrls,
@@ -163,9 +164,76 @@ export function slugifyCalendarTitle(title) {
     .slice(0, 48);
 }
 
+const AI_META_LINE_RE =
+  /^(?:the image (?:is|shows|appears|contains|depicts)|here(?:'s| is)\b|this is an?\b|based on the image\b|note:\s*(?:the|some|text|i)\b|i (?:can|could|see|extracted)\b|below is\b|transcribed(?: text)?\s*:|extracted text\s*:|ocr output\s*:)/i;
+const AI_UNCERTAINTY_PAREN_RE =
+  /\s*\((?:looks like|unclear|partially visible|illegible|possibly|approx\.?|hard to read|might be|appears to be|i think|sic\??| blurry)[^)]*\)/gi;
+
+/** Strip Markdown blockquotes (>), bullet prefixes, bold wrappers, and AI intro commentary from a calendar line. */
+export function sanitizeCalendarLine(raw) {
+  let s = String(raw || '').replace(/\r/g, '').trim();
+  if (!s) return '';
+  s = s
+    .replace(/^(?:\s*(?:>|│|\|)\s*)+/, '')
+    .replace(/^\s*#{1,6}\s+/, '')
+    .replace(/^\s*[-*•]\s+/, '')
+    .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+    .replace(/__([^_\n]+)__/g, '$1')
+    .replace(/`([^`\n]+)`/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!s || AI_META_LINE_RE.test(s)) return '';
+  return s;
+}
+
+/** Clean a calendar event title/notes string of blockquote markers, AI commentary, and uncertainty guesses. */
+export function sanitizeCalendarTitle(raw) {
+  let s = String(raw || '').trim();
+  if (!s) return '';
+  // Remove leading blockquote/bullet markers without discarding lines before checking uncertainty phrases
+  s = s
+    .replace(/^(?:\s*(?:>|│)\s*)+/, '')
+    .replace(/^\s*#{1,6}\s+/, '')
+    .replace(/^\s*[-*•]\s+/, '')
+    .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+    .replace(/__([^_\n]+)__/g, '$1')
+    .replace(AI_UNCERTAINTY_PAREN_RE, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!s || AI_META_LINE_RE.test(s)) return '';
+  return s;
+}
+
+/** Clean extracted schoolName; extracts quoted institution if wrapped in AI prose, or falls back cleanly. */
+export function sanitizeSchoolName(raw, fallback = 'Academic Calendar') {
+  let s = String(raw || '')
+    .replace(/^(?:\s*(?:>|│)\s*)+/, '')
+    .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+    .replace(AI_UNCERTAINTY_PAREN_RE, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!s) return fallback;
+
+  // If Vision AI wrote `"The image is an academic calendar for "HOLY NAME UNIVERSITY" for the aca..."`
+  if (/\b(?:the image|this image|academic calendar for|here is|shows an?|based on the)\b/i.test(s)) {
+    const quoted = /["“']([^"”']{4,68})["”']/.exec(s);
+    if (quoted && quoted[1]) {
+      return quoted[1].trim().slice(0, 72);
+    }
+    const forInst = /\bfor\s+(?:the\s+)?([A-Z][A-Za-z0-9.&'’\s-]{3,64}(?:University|College|Institute|Academy|School))(?:\b|$)/i.exec(s);
+    if (forInst && forInst[1]) {
+      return forInst[1].replace(/\s+/g, ' ').trim().slice(0, 72);
+    }
+    return fallback;
+  }
+
+  s = s.replace(/^["“']+|["”']+$/g, '').trim();
+  return s ? s.slice(0, 72) : fallback;
+}
+
 /** Classify event kind & audience (`grad`, `undergrad`, `all`) from title text. */
 export function classifyCalendarEvent(title = '') {
-  const t = String(title || '').trim();
+  const t = sanitizeCalendarTitle(title) || String(title || '').trim();
   let audience = 'all';
   if (/\bnon-?grad\b|\bundergrad/i.test(t)) {
     audience = 'undergrad';
@@ -196,7 +264,7 @@ export function classifyCalendarEvent(title = '') {
 }
 
 function normalizeEventObject(raw, { term = 'first', startYear, endYear } = {}) {
-  const title = String(raw?.title || '').replace(/\s+/g, ' ').trim();
+  const title = sanitizeCalendarTitle(raw?.title || '');
   if (!title) return null;
   const evTerm = ['first', 'second', 'summer', 'enrollment'].includes(raw?.term) ? raw.term : term;
 
@@ -221,6 +289,7 @@ function normalizeEventObject(raw, { term = 'first', startYear, endYear } = {}) 
     : auto.kind;
   const audience = ['all', 'undergrad', 'grad'].includes(raw?.audience) ? raw.audience : auto.audience;
   const eventKey = `${evTerm}:${slugifyCalendarTitle(title) || startDate}`;
+  const notes = sanitizeCalendarTitle(raw?.notes || '');
 
   return {
     eventKey,
@@ -230,7 +299,7 @@ function normalizeEventObject(raw, { term = 'first', startYear, endYear } = {}) 
     endDate,
     kind,
     audience,
-    notes: String(raw?.notes || '').trim(),
+    notes,
   };
 }
 
@@ -239,19 +308,36 @@ function normalizeEventObject(raw, { term = 'first', startYear, endYear } = {}) 
  * (First Semester / Second Semester / Summer + Enrollment Schedule).
  */
 export function parseSchoolCalendarText(rawText) {
-  const text = String(rawText || '').replace(/\r\n/g, '\n');
+  const rawLines = String(rawText || '')
+    .replace(/\r\n/g, '\n')
+    .split('\n');
+  let proseSchoolHint = '';
+  for (const rl of rawLines.slice(0, 6)) {
+    const recovered = sanitizeSchoolName(rl, '');
+    if (recovered && /(?:university|college|institute|academy|school)/i.test(recovered) && !/\blast\s+school\s+day\b/i.test(recovered)) {
+      proseSchoolHint = recovered;
+      break;
+    }
+  }
+
+  const cleanLines = rawLines.map(sanitizeCalendarLine).filter(Boolean);
+  const text = cleanLines.join('\n');
   const { startYear, endYear, academicYear } = detectAcademicYearSpan(text);
-  const schoolMatch = /^([^\n]*(?:university|college|institute|school|academy)[^\n]*)/im.exec(text);
-  const schoolName = schoolMatch ? schoolMatch[1].replace(/\s+/g, ' ').trim().slice(0, 72) : 'Academic Calendar';
-
-  const lines = text.split('\n').map(l => l.trim()).filter(Boolean);
-  let curTerm = 'first';
-  const rawEvents = [];
-
   const lineDateRe = new RegExp(
     `^((?:${MONTH_NAMES})\\.?\\s+\\d{1,2}(?:\\s*[-–—to]+\\s*(?:(?:${MONTH_NAMES})\\.?\\s+)?\\d{1,2})?(?:,?\\s*20\\d{2})?)\\s*(?:[|:\\-–]\\s*|\\s{1,})(.+)$`,
     'i'
   );
+  const schoolLine = cleanLines.find(
+    l =>
+      /(?:university|college|institute|academy|polytechnic|high\s+school)/i.test(l) &&
+      !lineDateRe.test(l) &&
+      !/\b(?:last\s+school\s+day|school\s+day|academic\s+calendar|school\s+calendar|no\s+classes)\b/i.test(l)
+  );
+  const schoolName = proseSchoolHint || (schoolLine ? sanitizeSchoolName(schoolLine, 'Academic Calendar') : 'Academic Calendar');
+
+  const lines = cleanLines;
+  let curTerm = 'first';
+  const rawEvents = [];
 
   let pendingDate = null;
   for (const line of lines) {
@@ -714,15 +800,33 @@ export async function extractSchoolCalendarFromInput({
     }
   }
 
-  // Case A: Image upload(s) or scanned PDF -> Auto High-Res Tiling + Contrast Boost + Vision AI
+  // Case A: Image upload(s) or scanned PDF -> Azure Document Intelligence (if configured) or Auto High-Res Tiling + Vision AI
   if (rawImageUrls.length > 0) {
-    const baseYearHint =
-      existingCalendar?.academicYear || `${new Date().getFullYear()}-${new Date().getFullYear() + 1}`;
-    onStatus?.(
-      rawImageUrls.length > 1
-        ? `Enhancing ${rawImageUrls.length} calendar pages…`
-        : 'Enhancing & slicing calendar image…'
-    );
+    if (isAzureOcrConfigured()) {
+      try {
+        onStatus?.(`Reading ${rawImageUrls.length} page${rawImageUrls.length === 1 ? '' : 's'} with Azure Document OCR…`);
+        const azurePages = [];
+        for (const imgUrl of rawImageUrls) {
+          const txt = await ocrImageWithAzure(imgUrl).catch(() => '');
+          if (txt?.trim()) azurePages.push(txt.trim());
+        }
+        const combinedAzure = dedupeOcrLines(azurePages);
+        if (combinedAzure.length >= 25) {
+          docText = [docText, combinedAzure].filter(Boolean).join('\n');
+        }
+      } catch {
+        // Fallback seamlessly to Vision tiling below
+      }
+    }
+
+    if (!docText || docText.length < 25) {
+      const baseYearHint =
+        existingCalendar?.academicYear || `${new Date().getFullYear()}-${new Date().getFullYear() + 1}`;
+      onStatus?.(
+        rawImageUrls.length > 1
+          ? `Enhancing ${rawImageUrls.length} calendar pages…`
+          : 'Enhancing & slicing calendar image…'
+      );
 
     const tileGroups = await Promise.all(
       rawImageUrls.map(url => prepareHighResOcrTiles(url, { enhance: true, maxTileDim: 1800 }))
@@ -767,7 +871,7 @@ Return JSON schema:
         if (events.length > 0) {
           return {
             isPartialPatch: false,
-            schoolName: json.schoolName || existingCalendar?.schoolName || 'School Calendar',
+            schoolName: sanitizeSchoolName(json.schoolName, existingCalendar?.schoolName || 'School Calendar'),
             academicYear: json.academicYear || span.academicYear,
             startYear,
             endYear,
@@ -787,8 +891,8 @@ Return JSON schema:
       onStatus?.('Retrying with zoomed verbatim OCR…');
       const verbatim = await aiVision({
         system:
-          'Transcribe EVERY visible text line from this calendar section verbatim. Preserve semester headings, dates, ranges, and event names cleanly, one item per line.',
-        user: `Transcribe ALL text, Academic Year headers, semester headings, and EVERY date/event row visible in this calendar image accurately. Output plain text lines only.`,
+          'Transcribe EVERY visible text line from this calendar section verbatim. Preserve semester headings, dates, ranges, and event names cleanly, one item per line. STRICT RULE: Do NOT write introductory sentences, do NOT use Markdown ">" blockquote symbols, and do NOT add guesses in parentheses like "(Looks like ...)". Output raw printed lines ONLY.',
+        user: `Transcribe ALL printed headers, Academic Year lines, semester headings, and EVERY date/event row visible in this calendar image accurately. Raw printed text lines only — zero commentary.`,
         imageDataUrl: allTiles[0].dataUrl,
         maxTokens: 2800,
       });
@@ -800,7 +904,7 @@ Return JSON schema:
         onStatus?.(`Reading calendar section ${i + 1} of ${allTiles.length}…`);
         const verbatim = await aiVision({
           system:
-            'You perform high-precision verbatim OCR on cropped sections of an official university academic calendar. Output ONLY plain text lines — do NOT summarize or skip small rows.',
+            'You perform high-precision verbatim OCR on cropped sections of an official university academic calendar. Output ONLY raw printed text lines — NO introductory commentary, NO Markdown ">" quote markers, NO parenthetical guesses like "(Looks like ...)", and do NOT summarize or skip small rows.',
           user: `Section ${i + 1}/${allTiles.length} (${allTiles[i].label}, AY hint ${baseYearHint}):
 Transcribe EVERY header, Academic Year line, Semester heading (First Semester / Second Semester / Summer / Enrollment), date or date range, and event title exactly as printed, one row per line.`,
           imageDataUrl: allTiles[i].dataUrl,
@@ -812,6 +916,7 @@ Transcribe EVERY header, Academic Year line, Semester heading (First Semester / 
       if (mergedOcr) {
         docText = [docText, mergedOcr].filter(Boolean).join('\n');
       }
+    }
     }
 
     if (!docText.trim()) {
@@ -901,7 +1006,7 @@ Return JSON:
       if (events.length > 0) {
         return {
           isPartialPatch: false,
-          schoolName: json.schoolName || offlineParsed.schoolName,
+          schoolName: sanitizeSchoolName(json.schoolName, offlineParsed.schoolName),
           academicYear: json.academicYear || span.academicYear,
           startYear: sy,
           endYear: ey,
@@ -955,18 +1060,24 @@ export async function saveAndSyncSchoolCalendar(calendarPayload) {
     }
   }
 
+  const cleanEvents = (Array.isArray(calendarPayload.events) ? calendarPayload.events : []).map(ev => ({
+    ...ev,
+    title: sanitizeCalendarTitle(ev.title) || ev.title,
+    notes: sanitizeCalendarTitle(ev.notes || ''),
+  }));
+
   const record = {
-    schoolName: calendarPayload.schoolName || 'School Calendar',
+    schoolName: sanitizeSchoolName(calendarPayload.schoolName, 'School Calendar'),
     academicYear: calendarPayload.academicYear || '',
     startYear: Number(calendarPayload.startYear) || new Date().getFullYear(),
     endYear: Number(calendarPayload.endYear) || new Date().getFullYear() + 1,
-    activeTerm: calendarPayload.activeTerm || detectActiveTermForDate(calendarPayload.events),
+    activeTerm: calendarPayload.activeTerm || detectActiveTermForDate(cleanEvents),
     includeGradExams: Boolean(calendarPayload.includeGradExams),
     showAdminDeadlines: calendarPayload.showAdminDeadlines !== false,
     version: Number(calendarPayload.version) || 1,
     active: 1,
     revisions: Array.isArray(calendarPayload.revisions) ? calendarPayload.revisions : [],
-    events: Array.isArray(calendarPayload.events) ? calendarPayload.events : [],
+    events: cleanEvents,
     updatedAt: now,
   };
 

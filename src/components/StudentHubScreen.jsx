@@ -24,6 +24,7 @@ import {
   ChevronDown,
   ChevronUp,
   FolderOpen,
+  Pencil,
 } from 'lucide-react';
 import {
   db,
@@ -49,6 +50,8 @@ import {
   getCalendarEventsForDate,
   getUpcomingCalendarHighlights,
   saveAndSyncSchoolCalendar,
+  sanitizeSchoolName,
+  sanitizeCalendarTitle,
 } from '../lib/schoolCalendar';
 import {
   resolveGecModalityForDate,
@@ -126,6 +129,9 @@ export default function StudentHubScreen({
   const [viewYear, setViewYear] = useState(() => new Date().getFullYear());
   const [viewMonth, setViewMonth] = useState(() => new Date().getMonth());
   const [selectedDate, setSelectedDate] = useState(todayKey);
+  const [calAgendaMode, setCalAgendaMode] = useState('month'); // 'month' | 'day'
+  const [editingSchoolName, setEditingSchoolName] = useState(false);
+  const [schoolNameDraft, setSchoolNameDraft] = useState('');
 
   // Quick Add event / to-do form
   const [addOpen, setAddOpen] = useState(false);
@@ -489,7 +495,16 @@ export default function StudentHubScreen({
   }, [classes]);
 
   const officialVisibleEvents = useMemo(
-    () => filterCalendarEventsForDisplay(schoolCalendar),
+    () =>
+      filterCalendarEventsForDisplay(schoolCalendar).map(ev => ({
+        ...ev,
+        title: sanitizeCalendarTitle(ev.title) || ev.title,
+      })),
+    [schoolCalendar]
+  );
+
+  const cleanSchoolName = useMemo(
+    () => sanitizeSchoolName(schoolCalendar?.schoolName, 'Academic Calendar'),
     [schoolCalendar]
   );
 
@@ -497,6 +512,47 @@ export default function StudentHubScreen({
     () => getUpcomingCalendarHighlights(schoolCalendar, todayKey),
     [schoolCalendar, todayKey]
   );
+
+  const monthTimelineEvents = useMemo(() => {
+    const ymPrefix = `${viewYear}-${String(viewMonth + 1).padStart(2, '0')}`;
+    const lastDayNum = new Date(viewYear, viewMonth + 1, 0).getDate();
+    const monthStart = `${ymPrefix}-01`;
+    const monthEnd = `${ymPrefix}-${String(lastDayNum).padStart(2, '0')}`;
+    const out = [];
+
+    for (const ev of officialVisibleEvents) {
+      const end = ev.endDate || ev.startDate;
+      if (end >= monthStart && ev.startDate <= monthEnd) {
+        out.push({
+          id: `cal:${ev.eventKey}:${ev.startDate}`,
+          title: ev.title,
+          startDate: ev.startDate,
+          endDate: end,
+          kind: ev.kind || 'event',
+          source: 'official',
+        });
+      }
+    }
+
+    for (const it of items) {
+      if (it.source === 'school-calendar' || it.type === 'announcement' || !it.dateKey) continue;
+      if (it.dateKey >= monthStart && it.dateKey <= monthEnd) {
+        out.push({
+          id: `task:${it.id}`,
+          title: it.title,
+          startDate: it.dateKey,
+          endDate: it.dateKey,
+          kind: it.type === 'exam' ? 'exam' : 'task',
+          source: it.course || 'Task',
+          done: Boolean(it.done),
+        });
+      }
+    }
+
+    return out.sort(
+      (a, b) => a.startDate.localeCompare(b.startDate) || a.title.localeCompare(b.title)
+    );
+  }, [officialVisibleEvents, items, viewYear, viewMonth]);
 
   // Next upcoming exam combining personal/Canvas exams + School Calendar exams
   const nextExam = useMemo(() => {
@@ -754,9 +810,60 @@ export default function StudentHubScreen({
                   <CalendarIcon size={12} /> OFFICIAL ACADEMIC CALENDAR
                   {schoolCalendar?.version ? ` · v${schoolCalendar.version}` : ''}
                 </div>
-                <div style={{ fontSize: 16, fontWeight: 800, color: 'var(--text)', marginTop: 2 }}>
-                  {schoolCalendar ? schoolCalendar.schoolName : 'No School Calendar Yet'}
-                </div>
+                {editingSchoolName && schoolCalendar ? (
+                  <form
+                    className="flex items-center gap-6 mt-4"
+                    onSubmit={async e => {
+                      e.preventDefault();
+                      const clean = sanitizeSchoolName(schoolNameDraft, 'Academic Calendar');
+                      const updated = await saveAndSyncSchoolCalendar({
+                        ...schoolCalendar,
+                        schoolName: clean,
+                      });
+                      setSchoolCalendar(updated);
+                      setEditingSchoolName(false);
+                      toast('School name updated', { type: 'success' });
+                    }}
+                  >
+                    <input
+                      type="text"
+                      className="input-field"
+                      style={{ flex: 1, padding: '5px 9px', fontSize: 13.5 }}
+                      value={schoolNameDraft}
+                      onChange={e => setSchoolNameDraft(e.target.value)}
+                      placeholder="University / School Name"
+                      autoFocus
+                    />
+                    <button type="submit" className="btn btn-primary btn-sm">Save</button>
+                    <button
+                      type="button"
+                      className="row-action-chip"
+                      onClick={() => setEditingSchoolName(false)}
+                    >
+                      Cancel
+                    </button>
+                  </form>
+                ) : (
+                  <div className="flex items-center gap-6" style={{ marginTop: 2 }}>
+                    <span style={{ fontSize: 16, fontWeight: 800, color: 'var(--text)', minWidth: 0, wordBreak: 'break-word' }}>
+                      {schoolCalendar ? cleanSchoolName : 'No School Calendar Yet'}
+                    </span>
+                    {schoolCalendar && (
+                      <button
+                        type="button"
+                        className="cal-school-edit-btn"
+                        aria-label="Edit school name"
+                        title="Edit school name"
+                        onClick={() => {
+                          setSchoolNameDraft(cleanSchoolName);
+                          setEditingSchoolName(true);
+                        }}
+                      >
+                        <Pencil size={12} />
+                      </button>
+                    )}
+                  </div>
+                )}
                 <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>
                   {schoolCalendar
                     ? `AY ${schoolCalendar.academicYear || ''} · ${officialVisibleEvents.length} dates synced`
@@ -788,7 +895,7 @@ export default function StudentHubScreen({
                 ))}
                 {calHighlights.nextBreak && (
                   <span style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginLeft: 'auto' }}>
-                    Next break: <strong>{calHighlights.nextBreak.title}</strong> ({calHighlights.nextBreak.startDate})
+                    Next break: <strong>{sanitizeCalendarTitle(calHighlights.nextBreak.title)}</strong> ({calHighlights.nextBreak.startDate})
                   </span>
                 )}
               </div>
@@ -802,9 +909,9 @@ export default function StudentHubScreen({
                 <div className="exam-countdown-eyebrow">
                   <Sparkles size={13} /> NEXT EXAM COUNTDOWN
                 </div>
-                <div className="exam-countdown-title">{nextExam.title}</div>
+                <div className="exam-countdown-title">{sanitizeCalendarTitle(nextExam.title)}</div>
                 <div className="exam-countdown-sub">
-                  {nextExam.course} · {nextExam.dateKey}
+                  {sanitizeSchoolName(nextExam.course, nextExam.course)} · {nextExam.dateKey}
                   {nextExam.timeLabel ? ` · ${nextExam.timeLabel}` : ''}
                 </div>
               </div>
@@ -874,6 +981,11 @@ export default function StudentHubScreen({
                 const dayOfficial = officialVisibleEvents.filter(
                   ev => ev.startDate <= cell.dateKey && cell.dateKey <= (ev.endDate || ev.startDate)
                 );
+                const primaryOfficial =
+                  dayOfficial.find(ev => ev.kind === 'exam') ||
+                  dayOfficial.find(ev => ev.kind === 'holiday' || ev.kind === 'no-class') ||
+                  dayOfficial[0] ||
+                  null;
                 const hasExam =
                   dayItems.some(x => x.type === 'exam' && !x.done) ||
                   dayOfficial.some(ev => ev.kind === 'exam');
@@ -884,20 +996,46 @@ export default function StudentHubScreen({
                 const hasTask = dayItems.some(x => x.type !== 'exam' && !x.done);
                 const isToday = cell.dateKey === todayKey;
                 const isSel = cell.dateKey === selectedDate;
+                const microTag = primaryOfficial
+                  ? primaryOfficial.kind === 'exam'
+                    ? 'Exam'
+                    : primaryOfficial.kind === 'holiday'
+                      ? 'Holiday'
+                      : primaryOfficial.kind === 'no-class'
+                        ? 'No class'
+                        : primaryOfficial.kind === 'deadline'
+                          ? 'Due'
+                          : 'Event'
+                  : hasTask
+                    ? 'Task'
+                    : '';
+                const microKind = primaryOfficial ? primaryOfficial.kind : hasTask ? 'milestone' : '';
+
                 return (
                   <button
                     key={cell.dateKey}
                     type="button"
-                    className={`cal-cell${isToday ? ' is-today' : ''}${isSel ? ' is-selected' : ''}${hasBreak ? ' is-break' : ''}`}
-                    onClick={() => setSelectedDate(cell.dateKey)}
+                    className={`cal-cell cal-cell-rich${isToday ? ' is-today' : ''}${isSel ? ' is-selected' : ''}${
+                      hasExam ? ' is-exam' : hasBreak ? ' is-break' : hasSchoolEvent ? ' is-event' : ''
+                    }`}
+                    onClick={() => {
+                      setSelectedDate(cell.dateKey);
+                      if (dayOfficial.length > 0 || dayItems.length > 0) {
+                        setCalAgendaMode('day');
+                      }
+                    }}
                   >
                     <span className="cal-day-num">{cell.day}</span>
-                    <span className="cal-dots">
-                      {hasExam && <span className="cal-dot cal-dot-exam" />}
-                      {hasBreak && <span className="cal-dot cal-dot-break" />}
-                      {hasSchoolEvent && <span className="cal-dot cal-dot-canvas" />}
-                      {hasTask && <span className="cal-dot cal-dot-todo" />}
-                    </span>
+                    {microTag ? (
+                      <span className={`cal-cell-tag kind-${microKind}`}>{microTag}</span>
+                    ) : (
+                      <span className="cal-dots">
+                        {hasExam && <span className="cal-dot cal-dot-exam" />}
+                        {hasBreak && <span className="cal-dot cal-dot-break" />}
+                        {hasSchoolEvent && <span className="cal-dot cal-dot-canvas" />}
+                        {hasTask && <span className="cal-dot cal-dot-todo" />}
+                      </span>
+                    )}
                   </button>
                 );
               })}
@@ -911,9 +1049,24 @@ export default function StudentHubScreen({
             </div>
           </div>
 
-          {/* Selected Day Agenda (Official School Events + GEC F2F/Virtual Classes + Tasks) */}
-          <div className="section-heading" style={{ display: 'flex', justifyContent: 'space-between', paddingRight: 16 }}>
-            <span>Agenda · {selectedDate === todayKey ? `Today (${selectedDate})` : selectedDate}</span>
+          {/* Toggle between Full Month Schedule & Selected Day Agenda */}
+          <div className="flex items-center justify-between gap-8" style={{ margin: '10px var(--gutter) 8px', flexWrap: 'wrap' }}>
+            <div className="view-switcher" style={{ flex: 1, minWidth: 210, margin: 0 }}>
+              <button
+                type="button"
+                className={`view-switch-btn${calAgendaMode === 'month' ? ' active' : ''}`}
+                onClick={() => setCalAgendaMode('month')}
+              >
+                This Month ({monthTimelineEvents.length})
+              </button>
+              <button
+                type="button"
+                className={`view-switch-btn${calAgendaMode === 'day' ? ' active' : ''}`}
+                onClick={() => setCalAgendaMode('day')}
+              >
+                Selected Day
+              </button>
+            </div>
             <button
               type="button"
               className="row-action-chip"
@@ -926,126 +1079,208 @@ export default function StudentHubScreen({
             </button>
           </div>
 
-          {selectedDayGecBanner && (
-            <div style={{ padding: '0 var(--gutter) 6px' }}>
-              <span className={selectedDayGecBanner.kind === 'special' ? 'gec-badge-special' : 'gec-week-summary-pill'}>
-                GEC Schedule: {selectedDayGecBanner.text}
-              </span>
-            </div>
-          )}
-
-          {selectedDayOfficial.length > 0 && (
-            <div className="list-group" style={{ marginBottom: 8 }}>
-              {selectedDayOfficial.map(ev => (
-                <div key={ev.eventKey} className="list-item list-item-static">
-                  <span
-                    className="timetable-bar"
-                    style={{
-                      background:
-                        ev.kind === 'exam'
-                          ? '#ff375f'
-                          : ev.kind === 'holiday' || ev.kind === 'no-class'
-                            ? '#ff9f0a'
-                            : '#5856d6',
-                    }}
-                  />
-                  <div className="list-item-body">
-                    <div className="list-item-title">{ev.title}</div>
-                    <div className="list-item-subtitle">
-                      Official Calendar · {ev.startDate}
-                      {ev.endDate && ev.endDate !== ev.startDate ? ` to ${ev.endDate}` : ''} · {ev.kind}
-                    </div>
+          {calAgendaMode === 'month' ? (
+            <div className="cal-month-timeline">
+              {selectedDayGecBanner && (
+                <div>
+                  <span className={selectedDayGecBanner.kind === 'special' ? 'gec-badge-special' : 'gec-week-summary-pill'}>
+                    GEC Schedule ({selectedDate}): {selectedDayGecBanner.text}
+                  </span>
+                </div>
+              )}
+              {monthTimelineEvents.length === 0 ? (
+                <div className="list-group" style={{ margin: 0 }}>
+                  <div className="list-item list-item-static">
+                    <span className="list-item-subtitle">
+                      No school events or tasks in {formatMonthTitle(viewYear, viewMonth)}. Tap a day or use &quot;Auto-Make Calendar&quot; above.
+                    </span>
                   </div>
                 </div>
-              ))}
-            </div>
-          )}
-
-          {selectedDayClasses.length > 0 && (
-            <div className="list-group">
-              {selectedDayClasses.map(c => {
-                const gecMod = resolveGecModalityForDate(c, selectedDate, gecSchedule);
-                return (
-                  <div key={c.id} className="list-item list-item-static">
-                    <span className="timetable-bar" style={{ background: c.color || '#0a84ff' }} />
-                    <div className="list-item-body">
-                      <div className="list-item-title">
-                        <span>{c.subject}</span>
-                        {gecMod?.mode === 'f2f' && <span className="gec-badge-f2f">F2F</span>}
-                        {gecMod?.mode === 'virtual' && <span className="gec-badge-virtual">VIRTUAL</span>}
-                        {gecMod?.mode === 'special' && <span className="gec-badge-special">{gecMod.label}</span>}
-                      </div>
-                      <div className="list-item-subtitle">
-                        {c.startTime}–{c.endTime}
-                        {gecMod?.mode === 'virtual' ? ' · Virtual / Online' : c.room ? ` · ${c.room}` : ''}
-                      </div>
-                    </div>
+              ) : (
+                monthTimelineEvents.map(ev => {
+                  const dUntil = daysUntilDateKey(ev.startDate);
+                  const countText =
+                    dUntil === 0
+                      ? 'Today'
+                      : dUntil === 1
+                        ? 'Tomorrow'
+                        : dUntil > 1
+                          ? `In ${dUntil}d`
+                          : '';
+                  return (
                     <button
+                      key={ev.id}
                       type="button"
-                      className="row-action-chip"
+                      className="cal-timeline-row"
                       onClick={() => {
-                        const f = findMatchingFolder(c.subject);
-                        if (f) onOpenFolder?.(f);
+                        setSelectedDate(ev.startDate);
+                        setCalAgendaMode('day');
                       }}
                     >
-                      <FolderOpen size={12} /> Notes
+                      <span className={`cal-timeline-rail cal-kind-${ev.kind}`} />
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div className="flex items-center justify-between gap-6">
+                          <span className="cal-timeline-date">
+                            {ev.startDate}
+                            {ev.endDate && ev.endDate !== ev.startDate ? ` → ${ev.endDate}` : ''}
+                          </span>
+                          <div className="flex items-center gap-6">
+                            {countText && <span className="cal-timeline-kind-pill">{countText}</span>}
+                            <span className="cal-timeline-kind-pill" style={{ textTransform: 'capitalize' }}>
+                              {ev.kind === 'no-class' ? 'No Class' : ev.kind}
+                            </span>
+                          </div>
+                        </div>
+                        <div
+                          style={{
+                            fontSize: 14,
+                            fontWeight: 700,
+                            color: 'var(--text)',
+                            marginTop: 3,
+                            textDecoration: ev.done ? 'line-through' : 'none',
+                            opacity: ev.done ? 0.6 : 1,
+                          }}
+                        >
+                          {ev.title}
+                        </div>
+                        <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 2 }}>
+                          {ev.source === 'official' ? 'Official School Calendar' : ev.source}
+                        </div>
+                      </div>
                     </button>
-                  </div>
-                );
-              })}
+                  );
+                })
+              )}
             </div>
-          )}
-
-          <div className="list-group" style={{ marginTop: 8 }}>
-            {selectedDayItems.length === 0 && selectedDayOfficial.length === 0 ? (
-              <div className="list-item list-item-static">
-                <span className="list-item-subtitle">
-                  No tasks or events on {selectedDate}. Tap &quot;+ Add Task&quot; or import your Official School Calendar above.
-                </span>
+          ) : (
+            <>
+              {/* Selected Day Agenda (Official School Events + GEC F2F/Virtual Classes + Tasks) */}
+              <div className="section-heading" style={{ display: 'flex', justifyContent: 'space-between', paddingRight: 16 }}>
+                <span>Agenda · {selectedDate === todayKey ? `Today (${selectedDate})` : selectedDate}</span>
               </div>
-            ) : (
-              selectedDayItems.map(item => (
-                <div key={item.id} className="list-item list-item-static" style={{ alignItems: 'flex-start' }}>
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    style={{ padding: 2, marginTop: 2 }}
-                    aria-label={item.done ? 'Mark incomplete' : 'Mark complete'}
-                    onClick={() => handleToggleDone(item)}
-                  >
-                    {item.done ? <CheckSquare size={18} color="var(--accent-ink)" /> : <Square size={18} />}
-                  </button>
-                  <div className="list-item-body">
-                    <div
-                      className="list-item-title"
-                      style={{ textDecoration: item.done ? 'line-through' : 'none', opacity: item.done ? 0.6 : 1 }}
-                    >
-                      <span>{item.title}</span>
-                      {item.source === 'canvas' && <span className="mode-badge mode-code">Canvas</span>}
-                      {item.type === 'exam' && <span className="mode-badge mode-vault">Exam</span>}
+
+              {selectedDayGecBanner && (
+                <div style={{ padding: '0 var(--gutter) 6px' }}>
+                  <span className={selectedDayGecBanner.kind === 'special' ? 'gec-badge-special' : 'gec-week-summary-pill'}>
+                    GEC Schedule: {selectedDayGecBanner.text}
+                  </span>
+                </div>
+              )}
+
+              {selectedDayOfficial.length > 0 && (
+                <div className="list-group" style={{ marginBottom: 8 }}>
+                  {selectedDayOfficial.map(ev => (
+                    <div key={ev.eventKey} className="list-item list-item-static">
+                      <span
+                        className="timetable-bar"
+                        style={{
+                          background:
+                            ev.kind === 'exam'
+                              ? '#ff375f'
+                              : ev.kind === 'holiday' || ev.kind === 'no-class'
+                                ? '#ff9f0a'
+                                : '#5856d6',
+                        }}
+                      />
+                      <div className="list-item-body">
+                        <div className="list-item-title">{sanitizeCalendarTitle(ev.title)}</div>
+                        <div className="list-item-subtitle">
+                          Official Calendar · {ev.startDate}
+                          {ev.endDate && ev.endDate !== ev.startDate ? ` to ${ev.endDate}` : ''} · {ev.kind}
+                        </div>
+                      </div>
                     </div>
-                    <div className="list-item-subtitle">
-                      {item.course}
-                      {item.timeLabel ? ` · ${item.timeLabel}` : ''}
-                    </div>
-                    <div className="flex gap-6 mt-8" style={{ flexWrap: 'wrap' }}>
-                      <button type="button" className="row-action-chip" onClick={() => handleStartNoteFromItem(item)}>
-                        <FilePlus2 size={12} /> Start Note
-                      </button>
+                  ))}
+                </div>
+              )}
+
+              {selectedDayClasses.length > 0 && (
+                <div className="list-group">
+                  {selectedDayClasses.map(c => {
+                    const gecMod = resolveGecModalityForDate(c, selectedDate, gecSchedule);
+                    return (
+                      <div key={c.id} className="list-item list-item-static">
+                        <span className="timetable-bar" style={{ background: c.color || '#0a84ff' }} />
+                        <div className="list-item-body">
+                          <div className="list-item-title">
+                            <span>{c.subject}</span>
+                            {gecMod?.mode === 'f2f' && <span className="gec-badge-f2f">F2F</span>}
+                            {gecMod?.mode === 'virtual' && <span className="gec-badge-virtual">VIRTUAL</span>}
+                            {gecMod?.mode === 'special' && <span className="gec-badge-special">{gecMod.label}</span>}
+                          </div>
+                          <div className="list-item-subtitle">
+                            {c.startTime}–{c.endTime}
+                            {gecMod?.mode === 'virtual' ? ' · Virtual / Online' : c.room ? ` · ${c.room}` : ''}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          className="row-action-chip"
+                          onClick={() => {
+                            const f = findMatchingFolder(c.subject);
+                            if (f) onOpenFolder?.(f);
+                          }}
+                        >
+                          <FolderOpen size={12} /> Notes
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div className="list-group" style={{ marginTop: 8 }}>
+                {selectedDayItems.length === 0 && selectedDayOfficial.length === 0 ? (
+                  <div className="list-item list-item-static">
+                    <span className="list-item-subtitle">
+                      No tasks or events on {selectedDate}. Tap &quot;+ Add Task&quot; or import your Official School Calendar above.
+                    </span>
+                  </div>
+                ) : (
+                  selectedDayItems.map(item => (
+                    <div key={item.id} className="list-item list-item-static" style={{ alignItems: 'flex-start' }}>
                       <button
                         type="button"
-                        className="row-action-chip"
-                        onClick={() => handleDeleteItem(item.id)}
-                        aria-label="Delete item"
+                        className="icon-btn"
+                        style={{ padding: 2, marginTop: 2 }}
+                        aria-label={item.done ? 'Mark incomplete' : 'Mark complete'}
+                        onClick={() => handleToggleDone(item)}
                       >
-                        <Trash2 size={12} />
+                        {item.done ? <CheckSquare size={18} color="var(--accent-ink)" /> : <Square size={18} />}
                       </button>
+                      <div className="list-item-body">
+                        <div
+                          className="list-item-title"
+                          style={{ textDecoration: item.done ? 'line-through' : 'none', opacity: item.done ? 0.6 : 1 }}
+                        >
+                          <span>{item.title}</span>
+                          {item.source === 'canvas' && <span className="mode-badge mode-code">Canvas</span>}
+                          {item.type === 'exam' && <span className="mode-badge mode-vault">Exam</span>}
+                        </div>
+                        <div className="list-item-subtitle">
+                          {item.course}
+                          {item.timeLabel ? ` · ${item.timeLabel}` : ''}
+                        </div>
+                        <div className="flex gap-6 mt-8" style={{ flexWrap: 'wrap' }}>
+                          <button type="button" className="row-action-chip" onClick={() => handleStartNoteFromItem(item)}>
+                            <FilePlus2 size={12} /> Start Note
+                          </button>
+                          <button
+                            type="button"
+                            className="row-action-chip"
+                            onClick={() => handleDeleteItem(item.id)}
+                            aria-label="Delete item"
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        </div>
+                      </div>
                     </div>
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
+                  ))
+                )}
+              </div>
+            </>
+          )}
         </div>
       )}
 

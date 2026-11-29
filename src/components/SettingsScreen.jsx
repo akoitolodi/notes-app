@@ -26,6 +26,12 @@ import {
   ChevronRight,
   Compass,
   Gauge,
+  Volume2,
+  ScanText,
+  CloudUpload,
+  CloudDownload,
+  RefreshCw,
+  CheckCircle2,
 } from 'lucide-react';
 import {
   THEME_KEY,
@@ -109,6 +115,25 @@ import {
 } from '../lib/netResilience';
 import { testDeepTutorBridge } from '../lib/learnerMemory';
 import { hasVaultPin, lockVault, getDecoyConfig, enableDecoyVault } from '../lib/vault';
+import {
+  AZURE_NEURAL_VOICES,
+  getAzureSpeechConfig,
+  saveAzureSpeechConfig,
+  isAzureSpeechConfigured,
+  getAzureOcrConfig,
+  saveAzureOcrConfig,
+  isAzureOcrConfigured,
+} from '../lib/azureServices';
+import {
+  getGithubConfig,
+  saveGithubConfig,
+  verifyGithubToken,
+  pushCloudBackupToGist,
+  restoreCloudBackupFromGist,
+  fetchBaiDropGist,
+} from '../lib/githubSync';
+import { APP_VERSION, checkForAppUpdate } from '../lib/appUpdater';
+import { speakSegment } from '../lib/audioStudy';
 import PinLockSheet from './PinLockSheet';
 import { useDialog } from './ui/DialogProvider';
 
@@ -258,6 +283,21 @@ export default function SettingsScreen({
   const [baseUrl, setBaseUrl] = useState(() => getDirectConfig().baseUrl);
   const [model, setModel] = useState(() => getDirectConfig().model);
   const [reasonModel, setReasonModel] = useState(() => getReasonModel());
+
+  // v3.0.0 Student Pack State (Azure Speech/OCR, GitHub Backup, In-App Updater)
+  const [azSpeechCfg, setAzSpeechCfg] = useState(() => getAzureSpeechConfig());
+  const [azOcrCfg, setAzOcrCfg] = useState(() => getAzureOcrConfig());
+  const [showAzKeys, setShowAzKeys] = useState(false);
+  const [testingVoice, setTestingVoice] = useState(false);
+
+  const [ghCfg, setGhCfg] = useState(() => getGithubConfig());
+  const [showGhToken, setShowGhToken] = useState(false);
+  const [verifyingGh, setVerifyingGh] = useState(false);
+  const [backingUpGh, setBackingUpGh] = useState(false);
+  const [restoringGh, setRestoringGh] = useState(false);
+
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState(null);
   const [tavilyKey, setTavilyKey] = useState(() => getTavilyKey());
   const [termuxUrl, setTermuxUrl] = useState(() => getRawApiBaseOverride());
   const [autoFallback, setAutoFallbackState] = useState(() => getAutoFallback());
@@ -933,6 +973,26 @@ export default function SettingsScreen({
               </div>
             )}
 
+            {preset.needsCustomBaseUrl && (
+              <>
+                <div className="settings-label mt-12">
+                  {provider === 'azure' ? 'Azure Endpoint / Deployment URL' : 'Base URL'}
+                </div>
+                <input
+                  type="url"
+                  className="ai-input"
+                  value={baseUrl}
+                  onChange={handleBaseUrlChange}
+                  placeholder={
+                    provider === 'azure'
+                      ? 'https://<resource>.openai.azure.com/openai/deployments/gpt-4o-mini'
+                      : 'https://api.example.com/v1'
+                  }
+                  spellCheck="false"
+                />
+              </>
+            )}
+
             {/* Quick-pick Model Chips + Primary/Reasoning Target + Free-Only Filter */}
             <div className="flex justify-between items-center mt-16" style={{ marginBottom: 6 }}>
               <div className="settings-label" style={{ marginBottom: 0 }}>Models</div>
@@ -1112,7 +1172,11 @@ export default function SettingsScreen({
                   className="ai-input"
                   value={baseUrl}
                   onChange={handleBaseUrlChange}
-                  placeholder="https://api.example.com/v1"
+                  placeholder={
+                    provider === 'azure'
+                      ? 'https://<resource>.openai.azure.com/openai/deployments/gpt-4o-mini'
+                      : 'https://api.example.com/v1'
+                  }
                   spellCheck="false"
                 />
 
@@ -1655,7 +1719,7 @@ export default function SettingsScreen({
           <input
             className="ai-input"
             style={{ marginTop: 0, flex: 1 }}
-            placeholder="Paste BAIDROP1:... share code"
+            placeholder="Paste BAIDROP1: or BAIGIST: code"
             value={baiCode}
             onChange={e => setBaiCode(e.target.value)}
           />
@@ -1665,7 +1729,12 @@ export default function SettingsScreen({
             disabled={!baiCode.trim()}
             onClick={async () => {
               try {
-                const res = await importNoteBaiBundle(baiCode);
+                const rawTrim = baiCode.trim();
+                const payloadText =
+                  /^(?:BAIGIST:|https?:\/\/gist\.github\.com\/)/i.test(rawTrim)
+                    ? await fetchBaiDropGist(rawTrim)
+                    : rawTrim;
+                const res = await importNoteBaiBundle(payloadText);
                 setBaiCode('');
                 toast(`Imported "${res.note.title}" into ${res.folder.name}!`, { type: 'success' });
                 onDataImported?.();
@@ -1781,18 +1850,290 @@ export default function SettingsScreen({
         </div>
       </div>
 
-      {/* Tips & Version */}
+      {/* Azure for Students (Neural Voice & Document OCR) */}
       <div className="list-group settings-group">
-        <div className="settings-label">Quick Tips</div>
+        <div className="flex items-center justify-between gap-8">
+          <div className="settings-label flex items-center gap-6" style={{ margin: 0 }}>
+            <Volume2 size={14} /> Azure Student Pack (HD Voice &amp; OCR)
+          </div>
+          <button
+            type="button"
+            className="row-action-chip"
+            onClick={() => setShowAzKeys(v => !v)}
+          >
+            {showAzKeys ? 'Hide Keys' : 'Show Keys'}
+          </button>
+        </div>
+        <div className="settings-tip" style={{ marginTop: 6 }}>
+          Use Azure&apos;s Free F0 Speech &amp; Document Intelligence tiers (included with Azure for Students). Stored on-device only; falls back cleanly offline.
+        </div>
+
+        <div className="settings-label mt-12">Azure Speech Key (HD Neural TTS)</div>
+        <input
+          type={showAzKeys ? 'text' : 'password'}
+          className="ai-input"
+          value={azSpeechCfg.key}
+          onChange={e => setAzSpeechCfg(saveAzureSpeechConfig({ key: e.target.value }))}
+          placeholder="Paste Azure Speech key"
+          spellCheck="false"
+        />
+
+        <div className="flex gap-8 mt-8">
+          <div style={{ flex: 1 }}>
+            <div className="settings-label" style={{ fontSize: 12 }}>Speech Region</div>
+            <input
+              type="text"
+              className="ai-input"
+              style={{ marginTop: 2 }}
+              value={azSpeechCfg.region}
+              onChange={e => setAzSpeechCfg(saveAzureSpeechConfig({ region: e.target.value }))}
+              placeholder="southeastasia"
+              spellCheck="false"
+            />
+          </div>
+          <div style={{ flex: 1 }}>
+            <div className="settings-label" style={{ fontSize: 12 }}>Host Voice</div>
+            <select
+              className="ai-input"
+              style={{ marginTop: 2 }}
+              value={azSpeechCfg.voiceHost}
+              onChange={e => setAzSpeechCfg(saveAzureSpeechConfig({ voiceHost: e.target.value }))}
+            >
+              {AZURE_NEURAL_VOICES.map(v => (
+                <option key={v.id} value={v.id}>{v.label}</option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between gap-8 mt-8">
+          <div style={{ flex: 1 }}>
+            <div className="settings-label" style={{ fontSize: 12 }}>Tutor Voice (Podcasts)</div>
+            <select
+              className="ai-input"
+              style={{ marginTop: 2 }}
+              value={azSpeechCfg.voiceTutor}
+              onChange={e => setAzSpeechCfg(saveAzureSpeechConfig({ voiceTutor: e.target.value }))}
+            >
+              {AZURE_NEURAL_VOICES.map(v => (
+                <option key={v.id} value={v.id}>{v.label}</option>
+              ))}
+            </select>
+          </div>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            style={{ marginTop: 18 }}
+            disabled={testingVoice}
+            onClick={() => {
+              setTestingVoice(true);
+              speakSegment({
+                text: 'Welcome back! Notes by Bai neural study voice is ready.',
+                speaker: 'Host',
+                rate: 1,
+                onEnd: () => {
+                  setTestingVoice(false);
+                  toast(isAzureSpeechConfigured() ? 'Azure Neural Voice played!' : 'Device voice played', { type: 'success' });
+                },
+                onError: err => {
+                  setTestingVoice(false);
+                  toast(err?.message || 'Voice test failed', { type: 'error' });
+                },
+              });
+            }}
+          >
+            <Volume2 size={14} /> {testingVoice ? 'Speaking…' : 'Test Voice'}
+          </button>
+        </div>
+
+        <div className="settings-label mt-16 flex items-center gap-6">
+          <ScanText size={14} /> Azure Document Intelligence OCR
+          {isAzureOcrConfigured() && (
+            <span className="syl-detected-badge" style={{ marginLeft: 'auto' }}>
+              <CheckCircle2 size={10} /> Active
+            </span>
+          )}
+        </div>
+        <input
+          type="url"
+          className="ai-input"
+          value={azOcrCfg.endpoint}
+          onChange={e => setAzOcrCfg(saveAzureOcrConfig({ endpoint: e.target.value }))}
+          placeholder="https://<resource>.cognitiveservices.azure.com"
+          spellCheck="false"
+        />
+        <input
+          type={showAzKeys ? 'text' : 'password'}
+          className="ai-input mt-8"
+          value={azOcrCfg.key}
+          onChange={e => setAzOcrCfg(saveAzureOcrConfig({ key: e.target.value }))}
+          placeholder="Document Intelligence API key"
+          spellCheck="false"
+        />
+      </div>
+
+      {/* GitHub Pro Cloud Backup & Gist QR Short-Links */}
+      <div className="list-group settings-group">
+        <div className="flex items-center justify-between gap-8">
+          <div className="settings-label flex items-center gap-6" style={{ margin: 0 }}>
+            <CloudUpload size={14} /> GitHub Cloud Backup &amp; Gist QR
+          </div>
+          {ghCfg.userLogin && (
+            <span className="syl-detected-badge">@{ghCfg.userLogin}</span>
+          )}
+        </div>
+        <div className="settings-tip" style={{ marginTop: 6 }}>
+          Uses a private unlisted GitHub Gist (Classic PAT with <code>gist</code> scope). Hidden Vault &amp; <strong>Passwords &amp; Keys</strong> are strictly excluded and never leave your device.
+        </div>
+
+        <div className="flex gap-8 mt-10">
+          <input
+            type={showGhToken ? 'text' : 'password'}
+            className="ai-input"
+            style={{ marginTop: 0, flex: 1 }}
+            value={ghCfg.token}
+            onChange={e => setGhCfg(saveGithubConfig({ token: e.target.value }))}
+            placeholder="ghp_... (Classic token with gist scope)"
+            spellCheck="false"
+          />
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => setShowGhToken(s => !s)}
+          >
+            {showGhToken ? <EyeOff size={14} /> : <Eye size={14} />}
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            disabled={verifyingGh || !ghCfg.token.trim()}
+            onClick={async () => {
+              setVerifyingGh(true);
+              try {
+                const res = await verifyGithubToken(ghCfg.token);
+                setGhCfg(getGithubConfig());
+                toast(`Verified GitHub account @${res.login}!`, { type: 'success' });
+              } catch (err) {
+                toast(err.message, { type: 'error' });
+              } finally {
+                setVerifyingGh(false);
+              }
+            }}
+          >
+            {verifyingGh ? '…' : 'Verify'}
+          </button>
+        </div>
+
+        <div className="flex gap-8 mt-10">
+          <button
+            type="button"
+            className="btn btn-primary btn-sm flex-1"
+            disabled={backingUpGh || !ghCfg.token.trim()}
+            onClick={async () => {
+              setBackingUpGh(true);
+              try {
+                const res = await pushCloudBackupToGist();
+                setGhCfg(getGithubConfig());
+                toast(`Backed up ${res.backedUpNotes} notes & ${res.backedUpFolders} folders privately!`, { type: 'success' });
+              } catch (err) {
+                toast(err.message, { type: 'error' });
+              } finally {
+                setBackingUpGh(false);
+              }
+            }}
+          >
+            <CloudUpload size={14} /> {backingUpGh ? 'Backing up…' : 'Backup Now'}
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm flex-1"
+            disabled={restoringGh || !ghCfg.token.trim()}
+            onClick={async () => {
+              setRestoringGh(true);
+              try {
+                const res = await restoreCloudBackupFromGist();
+                setGhCfg(getGithubConfig());
+                toast(`Restored ${res.restoredNotes} notes across ${res.folderCount} folders!`, { type: 'success' });
+                onDataImported?.();
+              } catch (err) {
+                toast(err.message, { type: 'error' });
+              } finally {
+                setRestoringGh(false);
+              }
+            }}
+          >
+            <CloudDownload size={14} /> {restoringGh ? 'Restoring…' : 'Restore Cloud'}
+          </button>
+        </div>
+        {ghCfg.lastBackupAt > 0 && (
+          <div className="settings-help" style={{ marginTop: 6 }}>
+            <ShieldCheck size={12} color="#28b44c" style={{ verticalAlign: '-2px', marginRight: 4 }} />
+            Last private backup: {new Date(ghCfg.lastBackupAt).toLocaleString()} (Vault excluded)
+          </div>
+        )}
+      </div>
+
+      {/* Tips & Version + In-App Updater */}
+      <div className="list-group settings-group">
+        <div className="settings-label">Quick Tips &amp; Updates</div>
         <div className="settings-tip">
           • Use <strong># Heading</strong>, <strong>**bold**</strong>, <strong>- [ ] task</strong>, and <strong>$E = mc^2$</strong> math.<br />
           • Tap any line or highlight text in Read mode to explain.<br />
           • Tap an attached photo to zoom, run OCR, or explain diagrams.<br />
           • <strong>Ctrl+S</strong> saves · <strong>Ctrl+Shift+S</strong> saves &amp; explains.
         </div>
-        <div className="settings-tip" style={{ marginTop: 10, opacity: 0.7 }}>
-          Notes by Bai v2.7.1
+        <div className="flex items-center justify-between gap-8 mt-12">
+          <span className="settings-tip" style={{ margin: 0, opacity: 0.85 }}>
+            Notes by Bai v{APP_VERSION}
+          </span>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            disabled={checkingUpdate}
+            onClick={async () => {
+              setCheckingUpdate(true);
+              try {
+                const res = await checkForAppUpdate({ token: ghCfg.token });
+                setUpdateInfo(res);
+                toast(
+                  res.hasUpdate
+                    ? `Update v${res.latestVersion} available!`
+                    : `You're on the latest version (v${APP_VERSION})`,
+                  { type: res.hasUpdate ? 'info' : 'success' }
+                );
+              } catch (err) {
+                toast(err.message, { type: 'error' });
+              } finally {
+                setCheckingUpdate(false);
+              }
+            }}
+          >
+            <RefreshCw size={13} className={checkingUpdate ? 'spin' : ''} />{' '}
+            {checkingUpdate ? 'Checking…' : 'Check for Updates'}
+          </button>
         </div>
+
+        {updateInfo?.hasUpdate && (
+          <div className="class-reminder-subbox" style={{ marginTop: 10 }}>
+            <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--text)' }}>
+              New Release: {updateInfo.releaseName} (v{updateInfo.latestVersion})
+            </div>
+            {updateInfo.notes && (
+              <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 4, whiteSpace: 'pre-line', maxHeight: 110, overflow: 'auto' }}>
+                {updateInfo.notes.slice(0, 320)}
+              </div>
+            )}
+            <a
+              href={updateInfo.downloadUrl || updateInfo.releaseUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="btn btn-primary btn-sm w-full mt-8"
+              style={{ textDecoration: 'none' }}
+            >
+              <Download size={14} /> Download APK Update
+            </a>
+          </div>
+        )}
       </div>
 
       {pinModal && (
