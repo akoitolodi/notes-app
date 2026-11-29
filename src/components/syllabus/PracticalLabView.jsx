@@ -173,9 +173,9 @@ export default function PracticalLabView({
     try {
       const theme =
         typeof document !== 'undefined' &&
-        document.documentElement.getAttribute('data-theme') === 'light'
-          ? 'light'
-          : 'dark';
+        document.documentElement.getAttribute('data-theme') === 'dark'
+          ? 'dark'
+          : 'light';
       const html = await buildCustomInteractiveToolHtml({
         syllabus,
         topic,

@@ -86,4 +86,34 @@ describe('aiCore Zero-Empty-Response & Thinking Budget Resilience', () => {
     expect(seenBudgets[1].max_tokens).toBe(8192);
     expect(seenBudgets[2].url).toContain('generativelanguage.googleapis.com');
   });
+
+  it('automatically fails over when primary returns non-JSON plain text like "OK" instead of crashing', async () => {
+    localStorage.setItem(MODE_KEY, 'direct');
+    localStorage.setItem(PROVIDER_KEY, 'github');
+    localStorage.setItem(BASEURL_KEY, 'https://models.github.ai/inference');
+    localStorage.setItem(MODEL_KEY, 'gpt-4.1-mini');
+    localStorage.setItem(FALLBACK_KEY, 'true');
+    localStorage.setItem(KEYS_KEY, JSON.stringify({ github: 'ghp_primary', groq: 'gsk_backup' }));
+
+    const seenGithubCaps = [];
+    const fetchMock = vi.fn(async (url, opts) => {
+      const payload = JSON.parse(opts.body);
+      if (url.includes('models.github.ai')) {
+        seenGithubCaps.push(payload.max_tokens);
+        return {
+          ok: true,
+          text: async () => 'OK',
+        };
+      }
+      return {
+        ok: true,
+        text: async () => JSON.stringify({ choices: [{ message: { content: '<!DOCTYPE html><html></html>' } }] }),
+      };
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const out = await aiText({ system: 'sys', user: 'build lab', task: 'code', maxTokens: 5600 });
+    expect(out).toBe('<!DOCTYPE html><html></html>');
+    expect(seenGithubCaps[0]).toBeLessThanOrEqual(4096);
+  });
 });

@@ -325,7 +325,11 @@ export async function aiTextStream({
         return result;
       } catch (err) {
         if (err?.isCancelled) throw err;
-        if (err instanceof TypeError || /failed to fetch|networkerror|load failed/i.test(String(err?.message || ''))) {
+        if (
+          err instanceof TypeError ||
+          err instanceof SyntaxError ||
+          /failed to fetch|networkerror|load failed|not valid json|unexpected token/i.test(String(err?.message || ''))
+        ) {
           err.retryable = true;
         }
         recordRouteOutcome({
@@ -622,26 +626,80 @@ async function termuxChat(messages, maxTokens, timeoutMs, modelOverride = null, 
     const err = await res.json().catch(() => ({ error: 'AI request failed' }));
     throw buildHttpError(res.status, err.error || `HTTP ${res.status}`);
   }
-  const data = await res.json();
+  const rawTermux = typeof res.text === 'function' ? await res.text().catch(() => '') : null;
+  let data = null;
+  if (rawTermux !== null) {
+    data = parseChatJsonOrSse(rawTermux);
+  } else {
+    data = await res.json().catch(() => null);
+  }
+  if (!data) throw new Error('Backend returned a non-JSON response. Restart or update server.js.');
   if (!data.content) throw new Error('AI returned no content');
   return stripThinking(data.content);
+}
+
+/** Parse standard OpenAI JSON response or fallback-assemble SSE data lines without crashing on plain text ("OK"). */
+export function parseChatJsonOrSse(rawText = '') {
+  const trimmed = String(rawText || '').trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    try {
+      const obj = JSON.parse(trimmed);
+      if (obj && typeof obj === 'object') return obj;
+    } catch {
+      // fall through to SSE inspection
+    }
+  }
+  if (/^data:\s*/m.test(trimmed)) {
+    let content = '';
+    let reasoning = '';
+    for (const line of trimmed.split('\n')) {
+      const s = line.trim();
+      if (!s.startsWith('data:')) continue;
+      const payload = s.slice(5).trim();
+      if (!payload || payload === '[DONE]') continue;
+      try {
+        const parsed = JSON.parse(payload);
+        const delta = parsed?.choices?.[0]?.delta || parsed?.choices?.[0]?.message || {};
+        if (delta.content) content += delta.content;
+        if (delta.reasoning_content) reasoning += delta.reasoning_content;
+        else if (delta.reasoning) reasoning += delta.reasoning;
+      } catch {
+        // skip malformed SSE chunk
+      }
+    }
+    if (content || reasoning) {
+      return { choices: [{ message: { content, reasoning_content: reasoning } }] };
+    }
+  }
+  return null;
 }
 
 async function directSingleCall(candidate, messages, maxTokens, timeoutMs, signal = null) {
   const ctrl = createAbortController(timeoutMs, signal);
   try {
     const reqTarget = buildProviderChatRequest(candidate);
+    const cappedMaxTokens = /models\.github\.ai/i.test(reqTarget.url)
+      ? Math.min(Number(maxTokens) || 2048, 4096)
+      : maxTokens;
     const res = await fetch(reqTarget.url, {
       method: 'POST',
       headers: reqTarget.headers,
-      body: JSON.stringify({ model: candidate.model, messages, temperature: 0.4, max_tokens: maxTokens }),
+      body: JSON.stringify({ model: candidate.model, messages, temperature: 0.4, max_tokens: cappedMaxTokens }),
       signal: ctrl.signal,
     });
     if (!res.ok) {
       const body = await res.text().catch(() => '');
       throw buildHttpError(res.status, body);
     }
-    const data = await res.json();
+    const rawBody = typeof res.text === 'function' ? await res.text().catch(() => '') : null;
+    const data = rawBody !== null ? parseChatJsonOrSse(rawBody) : await res.json().catch(() => null);
+    if (!data) {
+      const jErr = new Error('AI provider returned a non-JSON response — trying backup provider…');
+      jErr.retryable = true;
+      jErr.isInvalidJson = true;
+      throw jErr;
+    }
     const msgObj = data.choices?.[0]?.message || {};
     const content = msgObj.content || '';
     const reasoning = msgObj.reasoning_content || msgObj.reasoning || '';
@@ -660,7 +718,11 @@ async function directSingleCall(candidate, messages, maxTokens, timeoutMs, signa
       cancelled.isCancelled = true;
       throw cancelled;
     }
-    if (err instanceof TypeError || /failed to fetch|networkerror|load failed/i.test(String(err?.message || ''))) {
+    if (
+      err instanceof TypeError ||
+      err instanceof SyntaxError ||
+      /failed to fetch|networkerror|load failed|not valid json|unexpected token/i.test(String(err?.message || ''))
+    ) {
       err.retryable = true;
     }
     throw err;

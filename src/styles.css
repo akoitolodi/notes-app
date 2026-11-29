@@ -8300,6 +8300,7 @@ a:hover {
 }
 :root[data-surface^='glass-'] .hub-tab-btn.active {
   background: var(--glass-pill-bg);
+  color: var(--text);
   box-shadow: var(--glass-pill-shadow);
 }
 

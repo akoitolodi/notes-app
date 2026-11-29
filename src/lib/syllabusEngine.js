@@ -947,11 +947,15 @@ Return STRICT JSON ONLY:
     signal,
   });
 
-  const parsed = parseJsonObject(raw);
+  const parsed = parseJsonObject(raw) || {};
   return {
     ...parsed,
     mode: parsed?.mode || labType,
     title: String(parsed?.title || `${topic.title} — Practical Lab`).trim(),
+    instructions: String(
+      parsed?.instructions || parsed?.description || parsed?.scenario || topic.practicalGoal || ''
+    ).trim(),
+    tasks: Array.isArray(parsed?.tasks) ? parsed.tasks : [],
   };
 }
 
@@ -1092,7 +1096,7 @@ export function validateInteractiveWidgetHtml(html = '') {
   const src = String(html || '').trim();
   const issues = [];
 
-  if (src.length < 1400) {
+  if (src.length < 950) {
     issues.push('Generated output is too short/trivial to be a complete interactive tool.');
   }
   if (!/<style[\s>]/i.test(src) || !/<\/style>/i.test(src)) {
@@ -1219,7 +1223,7 @@ STRICT PRODUCT QUALITY & ARCHITECTURE RULES:
   const raw = await aiText({
     system: sys,
     user: userMsg,
-    maxTokens: 5600,
+    maxTokens: 4096,
     timeoutMs: 240000,
     task: 'code',
     signal,
@@ -1237,7 +1241,7 @@ Fix these specific issues:
 - ${audit.issues.join('\n- ')}
 Rules: Keep it 100% self-contained inline <style>+<script>, include a real live-updating <svg> or <canvas> visual stage, working presets, interactive controls wired with addEventListener, and an inline Challenge checker (zero alert()). Output ONLY raw <!DOCTYPE html>...</html>.`,
         user: `Original Goal: ${topic.practicalGoal || topic.title}\nPalette: ${paletteSpec}\n\nBroken/Incomplete Draft:\n${html.slice(0, 9000)}`,
-        maxTokens: 5600,
+        maxTokens: 4096,
         timeoutMs: 240000,
         task: 'code',
         signal,

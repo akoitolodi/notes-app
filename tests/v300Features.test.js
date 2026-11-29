@@ -338,20 +338,20 @@ describe('v3.0.0 — 5. GitHub Gist Cloud Backup, Vault Exclusion & In-App Updat
   });
 
   it('compareSemver & checkForAppUpdate detect newer GitHub release APK accurately', async () => {
-    expect(APP_VERSION).toBe('3.3.0');
-    expect(compareSemver('3.3.0', '3.2.0')).toBe(1);
-    expect(compareSemver('3.2.0', '3.3.0')).toBe(-1);
-    expect(compareSemver('v3.3.0', '3.3.0')).toBe(0);
+    expect(APP_VERSION).toBe('3.3.1');
+    expect(compareSemver('3.3.1', '3.3.0')).toBe(1);
+    expect(compareSemver('3.3.0', '3.3.1')).toBe(-1);
+    expect(compareSemver('v3.3.1', '3.3.1')).toBe(0);
 
     const upd = await checkForAppUpdate({
-      currentVersion: '3.2.0',
+      currentVersion: '3.3.0',
       fetchImpl: async () => ({
         ok: true,
         json: async () => ({
-          tag_name: 'v3.3.0',
-          name: 'Notes by Bai v3.3.0',
-          body: 'Topic-First Syllabus & Anti-Slop Tier 3 Simulators',
-          html_url: 'https://github.com/akoitolodi/notes-app/releases/tag/v3.3.0',
+          tag_name: 'v3.3.1',
+          name: 'Notes by Bai v3.3.1',
+          body: 'Fix non-JSON provider failover & Liquid Glass tab visibility',
+          html_url: 'https://github.com/akoitolodi/notes-app/releases/tag/v3.3.1',
           assets: [{ name: 'Notes-by-Bai.apk', browser_download_url: 'https://example.com/app.apk' }],
         }),
       }),
@@ -626,5 +626,8 @@ describe('v3.3.0 — Topic-First Syllabus & Anti-Slop Tier 3 Simulator', () => {
     expect(bridged).toContain("dataset.theme='dark'");
     expect(bridged).toContain('bai-widget-height');
     expect(bridged).toContain('overflow-x:hidden');
+
+    const css = fs.readFileSync(path.join(root, 'src/styles.css'), 'utf8');
+    expect(css).toMatch(/:root\[data-surface\^='glass-'\] \.hub-tab-btn\.active \{[^}]*color:\s*var\(--text\)/);
   });
 });
