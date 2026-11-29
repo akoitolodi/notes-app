@@ -11,6 +11,8 @@ import FoldersScreen from './components/FoldersScreen';
 import AppNavShell from './components/AppNavShell';
 import { db, ensureSeeded, purgeOldTrash, noteHasContent, getHomeSummary } from './store/db';
 import { lockVault, subscribeVault } from './lib/vault';
+import { subscribeAiJobs, subscribeAiJobDone } from './lib/aiTaskRunner';
+import { useDialog } from './components/ui/DialogProvider';
 
 const HOME_CACHE_KEY = 'aicn:homeCache:v1';
 const LAST_TRASH_PURGE_KEY = 'aicn:lastTrashPurge';
@@ -84,8 +86,34 @@ export default function App() {
   const [plannerInitialTab, setPlannerInitialTab] = useState('timetable');
   const [sharedImport, setSharedImport] = useState(null); // { file?, text?, title? } from Android Share Target
   const [onboardingModal, setOnboardingModal] = useState(null); // null | 'wizard' | 'guide'
+  const { toast } = useDialog();
   const [sidebarTick, setSidebarTick] = useState(0);
+  const [bgAiJobs, setBgAiJobs] = useState([]);
   const [navBadges, setNavBadges] = useState({ unreadAnn: 0, dueCards: 0 });
+  const noteIdRef = useRef(null);
+  noteIdRef.current = note?.id || null;
+
+  useEffect(() => {
+    const unsubJobs = subscribeAiJobs(list => setBgAiJobs(list || []));
+    const unsubDone = subscribeAiJobDone(job => {
+      bumpSidebar();
+      if (job?.meta?.noteId && job.meta.noteId === noteIdRef.current) {
+        db.notes
+          .get(job.meta.noteId)
+          .then(fresh => {
+            if (fresh) setNote(prev => (prev && prev.id === fresh.id ? { ...prev, ...fresh } : prev));
+          })
+          .catch(() => {});
+      }
+      if (job?.label) {
+        toast(`${job.label} is ready!`, { type: 'success' });
+      }
+    });
+    return () => {
+      unsubJobs();
+      unsubDone();
+    };
+  }, [toast]);
   const [isWide, setIsWide] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 900 : false
   );
@@ -1057,6 +1085,19 @@ export default function App() {
             onClose={() => setSharedImport(null)}
           />
         </Suspense>
+      )}
+      {bgAiJobs.length > 0 && (
+        <button
+          type="button"
+          className="bg-ai-pill"
+          onClick={() => toast(`Running in background: ${bgAiJobs.map(j => j.label).join(' · ')}`, { type: 'info' })}
+          title="AI keeps running even when you switch screens"
+        >
+          <span className="spinner" style={{ width: 12, height: 12 }} />
+          <span>
+            {bgAiJobs.length === 1 ? bgAiJobs[0].label : `${bgAiJobs.length} AI tasks running`}
+          </span>
+        </button>
       )}
     </div>
   );

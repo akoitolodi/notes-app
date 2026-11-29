@@ -24,7 +24,10 @@ import {
   evaluatePracticalAttempt,
   buildCustomInteractiveToolHtml,
   selectSimulatorArchetype,
+  getSyllabusTopicCache,
+  putSyllabusTopicCache,
 } from '../../lib/syllabusEngine';
+import { startAiJob, getAiJob, clearAiJob, subscribeAiJobs } from '../../lib/aiTaskRunner';
 import MarkdownContent from '../ui/MarkdownContent';
 import { useDialog } from '../ui/DialogProvider';
 
@@ -43,8 +46,12 @@ export default function PracticalLabView({
   onPracticed,
 }) {
   const { toast } = useDialog();
+  const labJobKey = `syl-lab:${syllabus?.id}:${topic?.slug}`;
+  const widgetJobKey = `syl-widget:${syllabus?.id}:${topic?.slug}`;
+  const cacheKey = `syl:${syllabus?.id}:${topic?.slug}`;
+
   const [labSpec, setLabSpec] = useState(cachedLabSpec);
-  const [loadingSpec, setLoadingSpec] = useState(false);
+  const [loadingSpec, setLoadingSpec] = useState(() => getAiJob(labJobKey)?.status === 'running');
 
   // Tier 1 code sandbox state
   const [codeText, setCodeText] = useState(
@@ -67,7 +74,9 @@ export default function PracticalLabView({
 
   // Tier 3 custom sandboxed interactive HTML simulator
   const [widgetHtml, setWidgetHtml] = useState(cachedWidgetHtml || '');
-  const [buildingWidget, setBuildingWidget] = useState(false);
+  const [buildingWidget, setBuildingWidget] = useState(
+    () => getAiJob(widgetJobKey)?.status === 'running'
+  );
   const [widgetHeight, setWidgetHeight] = useState(480);
   const [widgetFullscreen, setWidgetFullscreen] = useState(false);
   const [customFocus, setCustomFocus] = useState('');
@@ -75,6 +84,43 @@ export default function PracticalLabView({
   const iframeRef = useRef(null);
 
   const archetype = useMemo(() => selectSimulatorArchetype(syllabus, topic), [syllabus, topic]);
+
+  useEffect(() => {
+    const syncJobs = () => {
+      const lJob = getAiJob(labJobKey);
+      if (lJob?.status === 'running') {
+        setLoadingSpec(true);
+      } else if (lJob?.status === 'done' && lJob.result) {
+        setLoadingSpec(false);
+        const spec = lJob.result;
+        setLabSpec(spec);
+        if (spec.starterCode) setCodeText(spec.starterCode);
+        const init = {};
+        for (const inp of spec.inputs || []) init[inp.id] = Number(inp.defaultValue ?? 0);
+        setFormulaVals(init);
+        onCacheUpdate?.({ labSpec: spec });
+        clearAiJob(labJobKey);
+      } else if (lJob?.status === 'error' || lJob?.status === 'cancelled') {
+        setLoadingSpec(false);
+        clearAiJob(labJobKey);
+      }
+
+      const wJob = getAiJob(widgetJobKey);
+      if (wJob?.status === 'running') {
+        setBuildingWidget(true);
+      } else if (wJob?.status === 'done' && wJob.result) {
+        setBuildingWidget(false);
+        setWidgetHtml(wJob.result);
+        onCacheUpdate?.({ widgetHtml: wJob.result });
+        clearAiJob(widgetJobKey);
+      } else if (wJob?.status === 'error' || wJob?.status === 'cancelled') {
+        setBuildingWidget(false);
+        clearAiJob(widgetJobKey);
+      }
+    };
+    syncJobs();
+    return subscribeAiJobs(syncJobs);
+  }, [labJobKey, widgetJobKey]);
 
   useEffect(() => {
     const onMsg = e => {
@@ -102,7 +148,17 @@ export default function PracticalLabView({
     if (loadingSpec) return;
     setLoadingSpec(true);
     try {
-      const spec = await generatePracticalLabSpec({ syllabus, topic, verifiedSources });
+      const spec = await startAiJob({
+        key: labJobKey,
+        label: `Practical Lab · ${topic.title}`,
+        meta: { type: 'syllabus-lab', syllabusId: syllabus.id, slug: topic.slug },
+        runner: async ({ signal }) => {
+          const built = await generatePracticalLabSpec({ syllabus, topic, verifiedSources, signal });
+          const prev = (await getSyllabusTopicCache(cacheKey)) || {};
+          await putSyllabusTopicCache(cacheKey, syllabus.id, { ...prev, labSpec: built });
+          return built;
+        },
+      });
       setLabSpec(spec);
       if (spec.starterCode) setCodeText(spec.starterCode);
       const init = {};
@@ -112,7 +168,9 @@ export default function PracticalLabView({
       setFormulaVals(init);
       onCacheUpdate?.({ labSpec: spec });
     } catch (err) {
-      toast(err.message || 'Could not generate practical lab', { type: 'error' });
+      if (!err?.isCancelled) {
+        toast(err.message || 'Could not generate practical lab', { type: 'error' });
+      }
     } finally {
       setLoadingSpec(false);
     }
@@ -176,18 +234,32 @@ export default function PracticalLabView({
         document.documentElement.getAttribute('data-theme') === 'dark'
           ? 'dark'
           : 'light';
-      const html = await buildCustomInteractiveToolHtml({
-        syllabus,
-        topic,
-        verifiedSources,
-        theme,
-        userPrompt: customFocus.trim(),
+      const focusPrompt = customFocus.trim();
+      const html = await startAiJob({
+        key: widgetJobKey,
+        label: `Interactive Simulator · ${topic.title}`,
+        meta: { type: 'syllabus-widget', syllabusId: syllabus.id, slug: topic.slug },
+        runner: async ({ signal }) => {
+          const built = await buildCustomInteractiveToolHtml({
+            syllabus,
+            topic,
+            verifiedSources,
+            theme,
+            userPrompt: focusPrompt,
+            signal,
+          });
+          const prev = (await getSyllabusTopicCache(cacheKey)) || {};
+          await putSyllabusTopicCache(cacheKey, syllabus.id, { ...prev, widgetHtml: built });
+          return built;
+        },
       });
       setWidgetHtml(html);
       onCacheUpdate?.({ widgetHtml: html });
       toast('Interactive simulator built & cached offline!', { type: 'success' });
     } catch (err) {
-      toast(err.message || 'Could not build interactive tool', { type: 'error' });
+      if (!err?.isCancelled) {
+        toast(err.message || 'Could not build interactive tool', { type: 'error' });
+      }
     } finally {
       setBuildingWidget(false);
     }

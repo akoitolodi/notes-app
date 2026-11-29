@@ -14,6 +14,15 @@ import { dedupeOcrLines } from '../src/lib/imageTileOcr';
 import { resolveAnnouncementCourse } from '../src/lib/announcementSchedule';
 import { matchCanvasCourseToLocal, filterCanvasCoursesByTerm } from '../src/lib/canvasFiles';
 import {
+  startAiJob,
+  cancelAiJob,
+  getAiJob,
+  listActiveAiJobs,
+  subscribeAiJobDone,
+  clearAiJob,
+} from '../src/lib/aiTaskRunner';
+import { classifyResearchDomain, scoreResearchResult } from '../src/lib/research';
+import {
   detectSyllabusMaterial,
   scanLocalCoursesForSyllabus,
   condenseSyllabusText,
@@ -338,20 +347,20 @@ describe('v3.0.0 — 5. GitHub Gist Cloud Backup, Vault Exclusion & In-App Updat
   });
 
   it('compareSemver & checkForAppUpdate detect newer GitHub release APK accurately', async () => {
-    expect(APP_VERSION).toBe('3.3.1');
-    expect(compareSemver('3.3.1', '3.3.0')).toBe(1);
-    expect(compareSemver('3.3.0', '3.3.1')).toBe(-1);
-    expect(compareSemver('v3.3.1', '3.3.1')).toBe(0);
+    expect(APP_VERSION).toBe('3.4.0');
+    expect(compareSemver('3.4.0', '3.3.1')).toBe(1);
+    expect(compareSemver('3.3.1', '3.4.0')).toBe(-1);
+    expect(compareSemver('v3.4.0', '3.4.0')).toBe(0);
 
     const upd = await checkForAppUpdate({
-      currentVersion: '3.3.0',
+      currentVersion: '3.3.1',
       fetchImpl: async () => ({
         ok: true,
         json: async () => ({
-          tag_name: 'v3.3.1',
-          name: 'Notes by Bai v3.3.1',
-          body: 'Fix non-JSON provider failover & Liquid Glass tab visibility',
-          html_url: 'https://github.com/akoitolodi/notes-app/releases/tag/v3.3.1',
+          tag_name: 'v3.4.0',
+          name: 'Notes by Bai v3.4.0',
+          body: 'Single-Pass Live Deep Think, Adaptive Multi-Source Research & Background AI Runner',
+          html_url: 'https://github.com/akoitolodi/notes-app/releases/tag/v3.4.0',
           assets: [{ name: 'Notes-by-Bai.apk', browser_download_url: 'https://example.com/app.apk' }],
         }),
       }),
@@ -629,5 +638,89 @@ describe('v3.3.0 — Topic-First Syllabus & Anti-Slop Tier 3 Simulator', () => {
 
     const css = fs.readFileSync(path.join(root, 'src/styles.css'), 'utf8');
     expect(css).toMatch(/:root\[data-surface\^='glass-'\] \.hub-tab-btn\.active \{[^}]*color:\s*var\(--text\)/);
+  });
+});
+
+describe('v3.4.0 — Single-Pass Live Thinking, Adaptive Multi-Source Research & Background AI Jobs', () => {
+  it('aiTaskRunner runs independent concurrent AI jobs safely without cancelling unrelated jobs', async () => {
+    const doneEvents = [];
+    const unsub = subscribeAiJobDone(j => doneEvents.push(j.key));
+
+    let resolveA;
+    let abortedB = false;
+
+    const pA = startAiJob({
+      key: 'chat:101',
+      label: 'Chat Note 101',
+      runner: ({ setStreamingText }) =>
+        new Promise(resolve => {
+          setStreamingText('Partial answer');
+          resolveA = () => resolve('done-A');
+        }),
+    });
+
+    const pB = startAiJob({
+      key: 'syl-widget:5:w1',
+      label: 'Simulator W1',
+      runner: ({ signal }) =>
+        new Promise((_, reject) => {
+          signal.addEventListener('abort', () => {
+            abortedB = true;
+            reject(Object.assign(new Error('Cancelled'), { isCancelled: true }));
+          });
+        }),
+    });
+
+    expect(listActiveAiJobs().length).toBeGreaterThanOrEqual(2);
+    expect(getAiJob('chat:101')?.streamingText).toBe('Partial answer');
+
+    // Cancelling B leaves A intact
+    cancelAiJob('syl-widget:5:w1');
+    await expect(pB).rejects.toThrow('Cancelled');
+    expect(abortedB).toBe(true);
+    expect(getAiJob('chat:101')?.status).toBe('running');
+
+    resolveA();
+    await expect(pA).resolves.toBe('done-A');
+    expect(doneEvents).toContain('chat:101');
+
+    clearAiJob('chat:101');
+    clearAiJob('syl-widget:5:w1');
+    unsub();
+  });
+
+  it('classifyResearchDomain & scoreResearchResult adapt to domain and rank high-signal sources', () => {
+    expect(classifyResearchDomain('Why do men dislike being called the first right?', 'Psychology')).toEqual({
+      domain: 'health',
+      stackSite: 'psychology',
+    });
+    expect(classifyResearchDomain('How does IPv4 CIDR subnetting work?', 'Networking')).toEqual({
+      domain: 'tech',
+      stackSite: 'stackoverflow',
+    });
+    expect(classifyResearchDomain('Kant categorical imperative critique', 'Ethics')).toEqual({
+      domain: 'humanities',
+      stackSite: 'philosophy',
+    });
+
+    const high = scoreResearchResult(
+      {
+        title: 'Social comparison in romantic relationships',
+        content: 'Empirical studies show perceived comparison affects relationship satisfaction and anxiety.'.repeat(3),
+        citations: 42,
+      },
+      'comparison romantic relationships'
+    );
+    const disambig = scoreResearchResult(
+      { title: 'Comparison (disambiguation)', content: 'Comparison may refer to several things.' },
+      'comparison romantic relationships'
+    );
+    expect(high).toBeGreaterThan(disambig);
+  });
+
+  it('removes Pass 1/2 labels from Deep Think in aiFeatures.js', () => {
+    const src = fs.readFileSync(path.join(root, 'src/lib/aiFeatures.js'), 'utf8');
+    expect(src).not.toContain('Pass 1/2');
+    expect(src).not.toContain('Pass 2/2');
   });
 });

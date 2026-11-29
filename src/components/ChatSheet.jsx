@@ -28,6 +28,13 @@ import {
   Link2,
 } from 'lucide-react';
 import { chatWithNote } from '../lib/aiFeatures';
+import {
+  startAiJob,
+  cancelAiJob,
+  getAiJob,
+  clearAiJob,
+  subscribeAiJobs,
+} from '../lib/aiTaskRunner';
 import { getModeMeta } from '../lib/noteModes';
 import { getLearnerContextDigest } from '../lib/learnerMemory';
 import { resolveLinkedNotes } from '../lib/wikiLinks';
@@ -70,8 +77,8 @@ function cleanHistory(chat) {
   return out;
 }
 
-function ReasoningDrawer({ reasoning, verified }) {
-  const [open, setOpen] = useState(false);
+function ReasoningDrawer({ reasoning, verified, live = false }) {
+  const [open, setOpen] = useState(live);
   return (
     <div className="reasoning-wrap">
       <button
@@ -81,8 +88,18 @@ function ReasoningDrawer({ reasoning, verified }) {
         aria-expanded={open}
       >
         <span className="flex items-center gap-6">
-          <ShieldCheck size={14} style={{ color: 'var(--ok)' }} />
-          <span>{verified ? 'Logic verified · View reasoning' : 'View reasoning'}</span>
+          {live ? (
+            <span className="spinner" style={{ width: 13, height: 13 }} />
+          ) : (
+            <ShieldCheck size={14} style={{ color: 'var(--ok)' }} />
+          )}
+          <span>
+            {live
+              ? 'Thinking live… (tap to view)'
+              : verified
+                ? 'Logic checked · View thinking'
+                : 'View thinking'}
+          </span>
         </span>
         {open ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
       </button>
@@ -108,23 +125,24 @@ export default function ChatSheet({
   const { confirm, toast } = useDialog();
   const modeMeta = getModeMeta(noteMode);
   const starterPrompts = modeMeta.chatStarters;
+  const jobKey = `chat:${note?.id ?? 'draft'}`;
   const [messages, setMessages] = useState(() => cleanHistory(note?.chat));
   const [siblingNotes, setSiblingNotes] = useState([]);
   const [learnerContext, setLearnerContext] = useState('');
-  const [pending, setPending] = useState(null);
-  const [streamingText, setStreamingText] = useState('');
-  const [statusLabel, setStatusLabel] = useState('');
-  const [routeNotice, setRouteNotice] = useState('');
+  const [pending, setPending] = useState(() => getAiJob(jobKey)?.meta?.question || null);
+  const [streamingText, setStreamingText] = useState(() => getAiJob(jobKey)?.streamingText || '');
+  const [liveReasoning, setLiveReasoning] = useState(() => getAiJob(jobKey)?.reasoningText || '');
+  const [statusLabel, setStatusLabel] = useState(() => getAiJob(jobKey)?.statusLabel || '');
+  const [routeNotice, setRouteNotice] = useState(() => getAiJob(jobKey)?.routeNotice || '');
   const [error, setError] = useState(null);
   const [input, setInput] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(() => getAiJob(jobKey)?.status === 'running');
   const [deepOn, setDeepOn] = useState(false);
   const [researchOn, setResearchOn] = useState(false);
   const [socraticOn, setSocraticOn] = useState(false);
 
   const listRef = useRef(null);
   const inputRef = useRef(null);
-  const abortRef = useRef(null);
 
   // Load sibling folder notes + explicitly [[Wiki-Linked]] notes across unlocked folders for Cross-Note RAG
   // Strictly excludes Zero-AI Vault folders (Passwords & Keys) even when the vault is unlocked!
@@ -171,7 +189,7 @@ export default function ChatSheet({
 
   useEffect(() => {
     listRef.current?.scrollTo?.({ top: listRef.current.scrollHeight, behavior: 'smooth' });
-  }, [messages, busy, pending, streamingText, statusLabel, error]);
+  }, [messages, busy, pending, streamingText, liveReasoning, statusLabel, error]);
 
   useEffect(() => {
     const el = inputRef.current;
@@ -180,6 +198,64 @@ export default function ChatSheet({
     el.style.height = `${Math.min(130, Math.max(44, el.scrollHeight))}px`;
   }, [input]);
 
+  // Reload latest DB chat on mount (picks up background answers completed while sheet was closed)
+  useEffect(() => {
+    let live = true;
+    if (note?.id) {
+      db.notes
+        .get(note.id)
+        .then(fresh => {
+          if (live && fresh && Array.isArray(fresh.chat)) {
+            setMessages(cleanHistory(fresh.chat));
+          }
+        })
+        .catch(() => {});
+    }
+    return () => {
+      live = false;
+    };
+  }, [note?.id]);
+
+  // Subscribe to background job updates for this note — NEVER abort on unmount!
+  useEffect(() => {
+    const syncJob = () => {
+      const job = getAiJob(jobKey);
+      if (!job) return;
+      if (job.status === 'running') {
+        setBusy(true);
+        setPending(job.meta?.question || null);
+        setStreamingText(job.streamingText || '');
+        setLiveReasoning(job.reasoningText || '');
+        setStatusLabel(job.statusLabel || 'Thinking…');
+        setRouteNotice(job.routeNotice || '');
+        setError(null);
+      } else if (job.status === 'done') {
+        if (Array.isArray(job.result?.savedMessages)) {
+          setMessages(job.result.savedMessages);
+        }
+        setBusy(false);
+        setPending(null);
+        setStreamingText('');
+        setLiveReasoning('');
+        setStatusLabel('');
+        clearAiJob(jobKey);
+      } else if (job.status === 'error') {
+        setBusy(false);
+        setError(friendlyError(job.error));
+        clearAiJob(jobKey);
+      } else if (job.status === 'cancelled') {
+        setBusy(false);
+        setPending(null);
+        setStreamingText('');
+        setLiveReasoning('');
+        setStatusLabel('');
+        clearAiJob(jobKey);
+      }
+    };
+    syncJob();
+    return subscribeAiJobs(syncJob);
+  }, [jobKey]);
+
   useEffect(() => {
     const onKey = e => {
       if (e.key === 'Escape') onClose?.();
@@ -187,12 +263,11 @@ export default function ChatSheet({
     window.addEventListener('keydown', onKey);
     return () => {
       window.removeEventListener('keydown', onKey);
-      abortRef.current?.abort();
     };
   }, [onClose]);
 
   const stopGeneration = () => {
-    abortRef.current?.abort();
+    cancelAiJob(jobKey);
   };
 
   const ask = async (q, overrideOpts = {}) => {
@@ -202,90 +277,117 @@ export default function ChatSheet({
     const useDeep = overrideOpts.deep ?? deepOn;
     const useResearch = overrideOpts.research ?? researchOn;
     const useSocratic = overrideOpts.socratic ?? socraticOn;
-
-    abortRef.current?.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
+    const historySnapshot = [...messages];
 
     setError(null);
     setPending(question);
     setStreamingText('');
+    setLiveReasoning('');
     setRouteNotice('');
-    let switchedRoute = '';
     setStatusLabel(
       useResearch
         ? 'Planning research queries…'
-        : useDeep
-          ? 'Solving step-by-step…'
-          : useSocratic
-            ? 'Preparing guiding question…'
-            : 'Thinking…'
+        : useSocratic
+          ? 'Preparing guiding question…'
+          : 'Thinking…'
     );
     setBusy(true);
 
     try {
-      const res = await chatWithNote({
-        note: note.body,
-        title: note.title,
-        subject: note.subject || subject,
-        noteMode,
-        siblingNotes,
-        learnerContext,
-        history: messages,
-        question,
-        style,
-        deep: useDeep,
-        research: useResearch,
-        socratic: useSocratic,
-        signal: controller.signal,
-        onStatus: label => setStatusLabel(label),
-        onFallback: providerName => toast(`Switched to ${providerName}`),
-        onRouteSwitch: info => {
-          const noteStr = info?.degraded
-            ? `Auto-switched to ${info.toName} (${info.toModel}) for speed`
-            : `Auto-switched to ${info.toName} (${info.toModel})`;
-          switchedRoute = noteStr;
-          setRouteNotice(noteStr);
-        },
-        onToken: partial => setStreamingText(partial),
-      });
+      await startAiJob({
+        key: jobKey,
+        label: `AI Chat · ${note?.title || 'Note'}`,
+        meta: { type: 'chat', noteId: note?.id || null, question },
+        runner: async ({ signal, setStatus, setStreamingText: pushStream, setReasoningText, setRouteNotice: pushRoute }) => {
+          let switchedRoute = '';
+          let lastPartial = '';
+          setStatus(
+            useResearch
+              ? 'Planning research queries…'
+              : useSocratic
+                ? 'Preparing guiding question…'
+                : 'Thinking…'
+          );
 
-      const assistantMsg = {
-        role: 'assistant',
-        content: res.text,
-        ...(switchedRoute ? { routeNote: switchedRoute } : {}),
-        ...(res.reasoning ? { reasoning: res.reasoning, verified: res.verified } : {}),
-        ...(res.sources?.length ? { sources: res.sources } : {}),
-        ...(res.relatedNotes?.length ? { relatedNotes: res.relatedNotes } : {}),
-      };
-      const done = [...messages, { role: 'user', content: question }, assistantMsg];
-      setMessages(done);
-      setPending(null);
-      setStreamingText('');
-      setStatusLabel('');
-      onSave?.(done);
-      if (res.truncated) {
-        toast('Note is very long — answer used the first 8,000 characters');
-      }
-    } catch (err) {
-      if (err?.isCancelled) {
-        if (streamingText.trim()) {
-          const done = [
-            ...messages,
-            { role: 'user', content: question },
-            { role: 'assistant', content: `${streamingText.trim()}\n\n_(stopped)_` },
-          ];
-          setMessages(done);
-          onSave?.(done);
-        }
-        setPending(null);
-        setStreamingText('');
-        setStatusLabel('');
-      } else {
-        setError(friendlyError(err));
-      }
-    } finally {
-      setBusy(false);
+          try {
+            const res = await chatWithNote({
+              note: note.body,
+              title: note.title,
+              subject: note.subject || subject,
+              noteMode,
+              siblingNotes,
+              learnerContext,
+              history: historySnapshot,
+              question,
+              style,
+              deep: useDeep,
+              research: useResearch,
+              socratic: useSocratic,
+              signal,
+              onStatus: label => setStatus(label),
+              onFallback: providerName => toast(`Switched to ${providerName}`),
+              onRouteSwitch: info => {
+                const noteStr = info?.degraded
+                  ? `Auto-switched to ${info.toName} (${info.toModel}) for speed`
+                  : `Auto-switched to ${info.toName} (${info.toModel})`;
+                switchedRoute = noteStr;
+                pushRoute(noteStr);
+              },
+              onReasoning: r => setReasoningText(r),
+              onToken: partial => {
+                lastPartial = partial;
+                pushStream(partial);
+              },
+            });
+
+            const assistantMsg = {
+              role: 'assistant',
+              content: res.text,
+              ...(switchedRoute ? { routeNote: switchedRoute } : {}),
+              ...(res.reasoning ? { reasoning: res.reasoning, verified: res.verified } : {}),
+              ...(res.sources?.length ? { sources: res.sources } : {}),
+              ...(res.relatedNotes?.length ? { relatedNotes: res.relatedNotes } : {}),
+            };
+
+            // Read latest persisted chat so concurrent background updates never clobber
+            let baseHistory = historySnapshot;
+            if (note?.id) {
+              const latest = await db.notes.get(note.id).catch(() => null);
+              if (latest && Array.isArray(latest.chat)) baseHistory = cleanHistory(latest.chat);
+            }
+            const done = [...baseHistory, { role: 'user', content: question }, assistantMsg];
+            if (note?.id) {
+              await db.notes.update(note.id, { chat: done, updatedAt: Date.now() }).catch(() => {});
+            }
+            onSave?.(done);
+            if (res.truncated) {
+              toast('Note is very long — answer used the first 8,000 characters');
+            }
+            return { savedMessages: done, noteId: note?.id || null };
+          } catch (err) {
+            if (err?.isCancelled && lastPartial.trim()) {
+              let baseHistory = historySnapshot;
+              if (note?.id) {
+                const latest = await db.notes.get(note.id).catch(() => null);
+                if (latest && Array.isArray(latest.chat)) baseHistory = cleanHistory(latest.chat);
+              }
+              const done = [
+                ...baseHistory,
+                { role: 'user', content: question },
+                { role: 'assistant', content: `${lastPartial.trim()}\n\n_(stopped)_` },
+              ];
+              if (note?.id) {
+                await db.notes.update(note.id, { chat: done, updatedAt: Date.now() }).catch(() => {});
+              }
+              setMessages(done);
+              onSave?.(done);
+            }
+            throw err;
+          }
+        },
+      });
+    } catch {
+      // Handled by subscribeAiJobs
     }
   };
 
@@ -425,7 +527,13 @@ export default function ChatSheet({
                             ? `Paper${src.year ? ` ${src.year}` : ''}`
                             : src.kind === 'wiki'
                               ? 'Wiki'
-                              : 'Web'}
+                              : src.kind === 'qa'
+                                ? 'Q&A'
+                                : src.kind === 'book'
+                                  ? 'Book'
+                                  : src.kind === 'docs'
+                                    ? 'Docs'
+                                    : 'Web'}
                         </span>
                         <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
                           [{src.index}] {src.title}
@@ -492,6 +600,7 @@ export default function ChatSheet({
         {busy && (
           <div className="chat-msg assistant">
             {routeNotice && <div className="route-switch-pill">{routeNotice}</div>}
+            {liveReasoning && <ReasoningDrawer reasoning={liveReasoning} live />}
             {streamingText ? (
               <MarkdownContent text={streamingText} />
             ) : (

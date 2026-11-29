@@ -44,6 +44,7 @@ import {
 } from '../lib/syllabusEngine';
 import MarkdownContent from './ui/MarkdownContent';
 import { useDialog } from './ui/DialogProvider';
+import { startAiJob, getAiJob, clearAiJob, subscribeAiJobs } from '../lib/aiTaskRunner';
 
 const LAB_BADGE_LABELS = {
   'native-net': 'Net Lab',
@@ -74,8 +75,10 @@ export default function SyllabusStudioScreen({
   const [creating, setCreating] = useState(false);
   const [courseHint, setCourseHint] = useState('');
   const [pastedText, setPastedText] = useState('');
-  const [analyzing, setAnalyzing] = useState(false);
-  const [analyzeStatus, setAnalyzeStatus] = useState('');
+  const [analyzing, setAnalyzing] = useState(() => getAiJob('syllabus:analyze')?.status === 'running');
+  const [analyzeStatus, setAnalyzeStatus] = useState(
+    () => getAiJob('syllabus:analyze')?.statusLabel || ''
+  );
   const [syncingWorkspace, setSyncingWorkspace] = useState(false);
   const [scanPickerOpen, setScanPickerOpen] = useState(false);
   const [scannedCourses, setScannedCourses] = useState([]);
@@ -147,21 +150,80 @@ export default function SyllabusStudioScreen({
     await putSyllabusTopicCache(key, activeSyllabus.id, merged);
   };
 
+  useEffect(() => {
+    const syncSylAnalyze = () => {
+      const aJob = getAiJob('syllabus:analyze');
+      if (aJob?.status === 'running') {
+        setAnalyzing(true);
+        setAnalyzeStatus(aJob.statusLabel || 'Analyzing syllabus…');
+      } else if (aJob?.status === 'done') {
+        setAnalyzing(false);
+        setAnalyzeStatus('');
+        refreshList().then(list => {
+          if (aJob.result?.id) {
+            const hit = list.find(s => s.id === aJob.result.id);
+            if (hit) setActiveSyllabus(hit);
+          }
+        });
+        setCreating(false);
+        setScanPickerOpen(false);
+        clearAiJob('syllabus:analyze');
+      } else if (aJob?.status === 'error') {
+        setAnalyzing(false);
+        setAnalyzeStatus('');
+        clearAiJob('syllabus:analyze');
+      }
+      if (activeSyllabus && activeTopic) {
+        const lKey = `syl-learn:${activeSyllabus.id}:${activeTopic.slug}`;
+        const lJob = getAiJob(lKey);
+        if (lJob?.status === 'running') {
+          const isWriting = /writing/i.test(lJob.statusLabel || '');
+          setFetchingSources(!isWriting);
+          setGeneratingLesson(isWriting);
+        } else if (lJob?.status === 'done') {
+          setFetchingSources(false);
+          setGeneratingLesson(false);
+          const ck = cacheKeyFor(activeSyllabus.id, activeTopic.slug);
+          getSyllabusTopicCache(ck).then(rec => rec && setTopicCache(rec));
+          if (lJob.result?.updatedSyllabus) setActiveSyllabus(lJob.result.updatedSyllabus);
+          clearAiJob(lKey);
+        } else if (lJob?.status === 'error') {
+          setFetchingSources(false);
+          setGeneratingLesson(false);
+          clearAiJob(lKey);
+        }
+      }
+    };
+    syncSylAnalyze();
+    return subscribeAiJobs(syncSylAnalyze);
+  }, [activeSyllabus?.id, activeTopic?.slug]);
+
   const handleAnalyzeSource = async ({ file = null, imageFile = null, text = '', hintOverride = '', existingCourseId = null } = {}) => {
     if (analyzing) return;
     setAnalyzing(true);
     setAnalyzeStatus('Reading syllabus document…');
     try {
-      const extracted = await extractSyllabusSource({ file, imageFile, pastedText: text });
-      const analyzed = await analyzeSyllabusWithAI({
-        rawText: extracted.text,
-        courseHint: hintOverride || courseHint || extracted.sourceTitle,
-        onStatus: setAnalyzeStatus,
+      const hintLabel = hintOverride || courseHint || (file?.name || 'Syllabus');
+      const saved = await startAiJob({
+        key: 'syllabus:analyze',
+        label: `Syllabus · ${String(hintLabel).slice(0, 28)}`,
+        meta: { type: 'syllabus-analyze' },
+        runner: async ({ signal, setStatus }) => {
+          setStatus('Reading syllabus document…');
+          const extracted = await extractSyllabusSource({ file, imageFile, pastedText: text });
+          const analyzed = await analyzeSyllabusWithAI({
+            rawText: extracted.text,
+            courseHint: hintOverride || courseHint || extracted.sourceTitle,
+            signal,
+            onStatus: setStatus,
+          });
+          if (existingCourseId && !analyzed.courseId) {
+            analyzed.courseId = existingCourseId;
+          }
+          const rec = await saveSyllabus(analyzed);
+          return rec;
+        },
       });
-      if (existingCourseId && !analyzed.courseId) {
-        analyzed.courseId = existingCourseId;
-      }
-      const saved = await saveSyllabus(analyzed);
       await refreshList();
       setActiveSyllabus(saved);
       setCreating(false);
@@ -171,7 +233,9 @@ export default function SyllabusStudioScreen({
       onChanged?.();
       toast(`Analyzed ${saved.topics.length} topics from ${saved.code}!`, { type: 'success' });
     } catch (err) {
-      toast(err.message || 'Could not analyze syllabus', { type: 'error', duration: 4500 });
+      if (!err?.isCancelled) {
+        toast(err.message || 'Could not analyze syllabus', { type: 'error', duration: 4500 });
+      }
     } finally {
       setAnalyzing(false);
       setAnalyzeStatus('');
@@ -232,39 +296,60 @@ export default function SyllabusStudioScreen({
 
   const handleFetchAndExplain = async () => {
     if (!activeSyllabus || !activeTopic || fetchingSources || generatingLesson) return;
+    const sylSnapshot = activeSyllabus;
+    const topicSnapshot = activeTopic;
+    const cKey = cacheKeyFor(sylSnapshot.id, topicSnapshot.slug);
+    const jKey = `syl-learn:${sylSnapshot.id}:${topicSnapshot.slug}`;
     setFetchingSources(true);
     try {
-      const fetched = await fetchVerifiedTopicSources({
-        syllabus: activeSyllabus,
-        topic: activeTopic,
-      });
-      await updateCacheRecord({
-        sources: fetched.sources,
-        rejectedCount: fetched.rejectedCount,
-      });
-      setFetchingSources(false);
+      const res = await startAiJob({
+        key: jKey,
+        label: `Study Guide · ${topicSnapshot.title}`,
+        meta: { type: 'syllabus-learn', syllabusId: sylSnapshot.id, slug: topicSnapshot.slug },
+        runner: async ({ signal, setStatus }) => {
+          setStatus('Verifying Sources…');
+          const fetched = await fetchVerifiedTopicSources({
+            syllabus: sylSnapshot,
+            topic: topicSnapshot,
+            signal,
+          });
+          const existing = (await getSyllabusTopicCache(cKey)) || {};
+          const midMerged = {
+            ...existing,
+            sources: fetched.sources,
+            rejectedCount: fetched.rejectedCount,
+          };
+          await putSyllabusTopicCache(cKey, sylSnapshot.id, midMerged);
 
-      setGeneratingLesson(true);
-      const lessonMd = await generateTopicLesson({
-        syllabus: activeSyllabus,
-        topic: activeTopic,
-        verifiedSources: fetched.sources,
-      });
-      await updateCacheRecord({
-        sources: fetched.sources,
-        rejectedCount: fetched.rejectedCount,
-        lessonMd,
-      });
+          setStatus('Writing Guide…');
+          const lessonMd = await generateTopicLesson({
+            syllabus: sylSnapshot,
+            topic: topicSnapshot,
+            verifiedSources: fetched.sources,
+            signal,
+          });
+          const finalMerged = {
+            ...midMerged,
+            lessonMd,
+          };
+          await putSyllabusTopicCache(cKey, sylSnapshot.id, finalMerged);
 
-      if (activeTopic.masteryState === 'not_started') {
-        const updated = await updateSyllabusTopicState(activeSyllabus.id, activeTopic.slug, {
-          masteryState: 'learned',
-        });
-        if (updated) setActiveSyllabus(updated);
-      }
+          let updatedSyllabus = null;
+          if (topicSnapshot.masteryState === 'not_started') {
+            updatedSyllabus = await updateSyllabusTopicState(sylSnapshot.id, topicSnapshot.slug, {
+              masteryState: 'learned',
+            });
+          }
+          return { merged: finalMerged, updatedSyllabus };
+        },
+      });
+      setTopicCache(res.merged);
+      if (res.updatedSyllabus) setActiveSyllabus(res.updatedSyllabus);
       toast('Verified sources & study guide ready!', { type: 'success' });
     } catch (err) {
-      toast(err.message || 'Could not fetch topic resources', { type: 'error' });
+      if (!err?.isCancelled) {
+        toast(err.message || 'Could not fetch topic resources', { type: 'error' });
+      }
     } finally {
       setFetchingSources(false);
       setGeneratingLesson(false);

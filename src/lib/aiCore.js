@@ -219,6 +219,7 @@ export async function aiTextStream({
   task = 'balanced',
   signal = null,
   onToken = null,
+  onReasoning = null,
   onStatus = null,
   onFallback = null,
   onRouteSwitch = null,
@@ -251,6 +252,7 @@ export async function aiTextStream({
       firstByteTimeoutMs: 0,
       signal,
       onToken,
+      onReasoning,
       onStatus,
       fallbackTextFn: () => termuxChat(messages, maxTokens, timeoutMs, modelOverride, signal),
     });
@@ -298,14 +300,18 @@ export async function aiTextStream({
       const tStart = Date.now();
       try {
         const reqTarget = buildProviderChatRequest(c);
+        const cappedStreamMax = /models\.github\.ai/i.test(reqTarget.url)
+          ? Math.min(Number(effectiveMax) || 2048, 4096)
+          : effectiveMax;
         const result = await streamRequest({
           url: reqTarget.url,
           headers: reqTarget.headers,
-          bodyObj: { model: c.model, messages: reqMessages, temperature: 0.4, max_tokens: effectiveMax, stream: true },
+          bodyObj: { model: c.model, messages: reqMessages, temperature: 0.4, max_tokens: cappedStreamMax, stream: true },
           timeoutMs: effectiveTimeoutMs,
           firstByteTimeoutMs: ttftWatchdogMs,
           signal,
           onToken,
+          onReasoning,
           onStatus,
           fallbackTextFn: () =>
             directSingleCall(
@@ -383,6 +389,7 @@ async function streamRequest({
   firstByteTimeoutMs = 0,
   signal,
   onToken,
+  onReasoning = null,
   onStatus = null,
   fallbackTextFn,
 }) {
@@ -426,10 +433,12 @@ async function streamRequest({
 
     const contentType = res.headers?.get?.('content-type') || '';
     if (!res.body?.getReader || !contentType.includes('event-stream')) {
-      const data = await res.json().catch(() => null);
+      const rawNonStream = typeof res.text === 'function' ? await res.text().catch(() => '') : null;
+      const data = rawNonStream !== null ? parseChatJsonOrSse(rawNonStream) : await res.json().catch(() => null);
       const msgObj = data?.choices?.[0]?.message || {};
       const full = msgObj.content || data?.content || '';
       const reasoning = msgObj.reasoning_content || msgObj.reasoning || '';
+      if (reasoning) onReasoning?.(reasoning);
       const cleaned = extractUsableText(full, reasoning);
       if (!cleaned) throw buildEmptyResponseError(reasoning || full);
       onToken(cleaned);
@@ -441,8 +450,8 @@ async function streamRequest({
     let buffer = '';
     let rawAccum = '';
     let reasoningAccum = '';
-    let reasoningChars = 0;
     let lastStatusTs = 0;
+    let lastReasonEmitTs = 0;
 
     while (true) {
       const { done, value } = await reader.read();
@@ -461,16 +470,18 @@ async function streamRequest({
           if (parsed.error) throw new Error(parsed.error?.message || String(parsed.error));
           const deltaObj = parsed.choices?.[0]?.delta || {};
 
-          // Surface live thinking activity for reasoning models (Nemotron / DeepSeek-R1 / Qwen3)
+          // Stream live thinking text for reasoning models (DeepSeek-R1 / Qwen3 / Nemotron / o4-mini)
           const rDelta = deltaObj.reasoning_content || deltaObj.reasoning || '';
           if (typeof rDelta === 'string' && rDelta) {
             reasoningAccum += rDelta;
-            reasoningChars += rDelta.length;
             const now = Date.now();
+            if (onReasoning && now - lastReasonEmitTs > 160) {
+              lastReasonEmitTs = now;
+              onReasoning(reasoningAccum);
+            }
             if (onStatus && now - lastStatusTs > 450) {
               lastStatusTs = now;
-              const estToks = Math.max(1, Math.round(reasoningChars / 4));
-              onStatus(`Reasoning… (~${estToks} tokens)`);
+              onStatus('Thinking…');
             }
           }
 
@@ -480,12 +491,19 @@ async function streamRequest({
             const visible = hideLiveThinking(rawAccum);
             if (visible) {
               onToken(visible);
-            } else if (rawAccum.toLowerCase().includes('<think>') && onStatus) {
+            }
+            if (/<think>/i.test(rawAccum)) {
+              const startIdx = rawAccum.toLowerCase().indexOf('<think>') + 7;
+              const endIdx = rawAccum.toLowerCase().indexOf('</think>', startIdx);
+              const liveThink = (endIdx === -1 ? rawAccum.slice(startIdx) : rawAccum.slice(startIdx, endIdx)).trim();
               const now = Date.now();
-              if (now - lastStatusTs > 450) {
+              if (liveThink && onReasoning && now - lastReasonEmitTs > 160) {
+                lastReasonEmitTs = now;
+                onReasoning(liveThink);
+              }
+              if (endIdx === -1 && onStatus && now - lastStatusTs > 450) {
                 lastStatusTs = now;
-                const estToks = Math.max(1, Math.round(rawAccum.length / 4));
-                onStatus(`Reasoning… (~${estToks} tokens)`);
+                onStatus('Thinking…');
               }
             }
           }
@@ -494,6 +512,9 @@ async function streamRequest({
           throw parseErr;
         }
       }
+    }
+    if (reasoningAccum && onReasoning) {
+      onReasoning(reasoningAccum);
     }
 
     const finalClean = extractUsableText(rawAccum, reasoningAccum);

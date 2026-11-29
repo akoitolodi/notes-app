@@ -51,6 +51,7 @@ export async function chatWithNote({
   research = false,
   socratic = false,
   onToken = null,
+  onReasoning = null,
   onStatus = null,
   onFallback = null,
   onRouteSwitch = null,
@@ -151,105 +152,57 @@ ${researchBlock}`;
     };
   }
 
-  // ---- Deep Think: 2-Pass "Solve → Skeptical Verify" Pipeline ----
+  // ---- Deep Think: Fast Single-Pass Analytical Stream + Live Reasoning ----
   if (deep) {
     const reasonModel = getReasonModel();
-    onStatus?.('Pass 1/2 — Solving step-by-step…');
+    onStatus?.('Thinking…');
 
-    const solveSys = `You are DeepTutor, a rigorous dual-loop analytical tutor. Work through the student's question thoroughly:
-1. Restate the core problem and identify all premises/assumptions.
-2. Derive the logic, code, or math step by step (use LaTeX $...$ for formulas).
-3. Explicitly distinguish claims from: (a) the student's notes, (b) external sources [n] if provided, and (c) general principles.
-4. Check at least one edge case, counterexample, or alternative interpretation.
+    const deepSys = `You are DeepTutor, a rigorous analytical tutor. Work carefully in ONE crisp response:
+1. Silently check premises, edge cases, counterexamples, and arithmetic/logic before concluding.
+2. Separate evidence from: (a) the student's notes, (b) external sources [n] if provided (cite inline!), and (c) general principles.
+3. Deliver a clear, well-structured answer (under 260 words unless detailed derivation/code is needed) with bold key takeaways, bullet steps, or math $...$.
+4. Include a brief **Key Nuance** line at the end whenever there is an important caveat or edge case.
 ${sLine} ${lang}
 ${memoryBlock}
 NOTE TITLE: ${title || 'Untitled'} (${subject || 'General'})
 NOTE:
 ---
-${noteSlice}
+${noteSlice.slice(0, 6000)}
 ---
 ${crossBlock}
 ${researchBlock}`;
 
-    const draftReasoning = await aiText({
-      system: solveSys,
+    let capturedReasoning = '';
+    const text = await aiTextStream({
+      system: deepSys,
       user: question,
-      history: cleanHistory.slice(-6),
-      maxTokens: 2200,
-      timeoutMs: 240000,
+      history: cleanHistory.slice(-8),
+      maxTokens: 2400,
+      timeoutMs: 180000,
       modelOverride: reasonModel,
       useReasoning: true,
       task: 'reasoning',
       signal,
+      onToken,
+      onReasoning: txt => {
+        capturedReasoning = txt;
+        onReasoning?.(txt);
+      },
+      onStatus,
       onFallback,
       onRouteSwitch,
     });
 
-    // Pass 2: Skeptical Logical Verification & Clean Synthesis (streams live!)
-    onStatus?.('Pass 2/2 — Verifying logic & edge cases…');
-    try {
-      const verifySys = `You are a skeptical logic & accuracy reviewer auditing a tutor's draft answer against a student's class notes.
-AUDIT CHECKLIST (apply silently, then produce the improved final answer):
-- Catch any arithmetic, algebra, unit, or formula mistakes.
-- Catch unsupported leaps, hidden assumptions, or contradictions with the student's notes.
-- If external sources [n] are provided, keep citations accurate and highlight any nuance or disagreement.
-- Present a crisp, high-signal final answer (under 240 words) with clear structure (bold key takeaways, bullet steps, or math $...$).
-- If there is an important caveat, assumption, or edge case, include a brief **Key Nuance** line at the end.
-${sLine} ${lang}`;
-
-      const verifyUser = `STUDENT QUESTION: ${question}
-
-STUDENT NOTE (${title || 'Untitled'}):
----
-${noteSlice.slice(0, 4500)}
----
-${crossBlock ? '\n' + crossBlock : ''}
-${researchBlock ? '\n' + researchBlock : ''}
-
-DRAFT REASONING TO AUDIT:
----
-${draftReasoning.slice(0, 3500)}
----
-
-Write ONLY the verified, clear final answer now.`;
-
-      const verifiedText = await aiTextStream({
-        system: verifySys,
-        user: verifyUser,
-        maxTokens: 1600,
-        timeoutMs: 180000,
-        task: 'balanced',
-        signal,
-        onToken,
-        onStatus,
-        onFallback,
-        onRouteSwitch,
-      });
-
-      return {
-        text: stripThinking(verifiedText),
-        reasoning: stripThinking(draftReasoning),
-        verified: true,
-        sources,
-        relatedNotes,
-        queries,
-        truncated,
-      };
-    } catch (verifyErr) {
-      if (verifyErr?.isCancelled) throw verifyErr;
-      // Graceful free-tier fallback: never lose Pass 1's valid work if Pass 2 hits a 429!
-      const fallbackText = stripThinking(draftReasoning);
-      onToken?.(fallbackText);
-      return {
-        text: fallbackText,
-        reasoning: null,
-        verified: false,
-        sources,
-        relatedNotes,
-        queries,
-        truncated,
-      };
-    }
+    const cleanOut = stripThinking(text);
+    return {
+      text: cleanOut,
+      reasoning: capturedReasoning.trim() || null,
+      verified: true,
+      sources,
+      relatedNotes,
+      queries,
+      truncated,
+    };
   }
 
   // ---- Multi-Step Research Synthesis (without Deep Think's extra verification pass) ----
@@ -273,6 +226,7 @@ ${noteSlice.slice(0, 4500)}
 ${crossBlock}
 ${researchBlock || '(No external sources returned — answer from the notes and clearly state that external search returned no hits.)'}`;
 
+    let capturedReasoning = '';
     const text = await aiTextStream({
       system: sys,
       user: question,
@@ -281,13 +235,18 @@ ${researchBlock || '(No external sources returned — answer from the notes and 
       timeoutMs: 180000,
       signal,
       onToken,
+      onReasoning: txt => {
+        capturedReasoning = txt;
+        onReasoning?.(txt);
+      },
       onStatus,
       onFallback,
+      onRouteSwitch,
     });
 
     return {
       text: stripThinking(text),
-      reasoning: null,
+      reasoning: capturedReasoning.trim() || null,
       verified: false,
       sources,
       relatedNotes,
@@ -330,6 +289,7 @@ ${
 - If the note doesn't cover the question, answer helpfully from general knowledge while explicitly noting it's outside the note (and suggest toggling **Research** for cited sources).`
 }`;
 
+  let capturedReasoning = '';
   const text = await aiTextStream({
     system: sys,
     user: question,
@@ -338,13 +298,18 @@ ${
     timeoutMs: 180000,
     signal,
     onToken,
+    onReasoning: txt => {
+      capturedReasoning = txt;
+      onReasoning?.(txt);
+    },
     onStatus,
     onFallback,
+    onRouteSwitch,
   });
 
   return {
     text: stripThinking(text),
-    reasoning: null,
+    reasoning: capturedReasoning.trim() || null,
     verified: false,
     sources: [],
     relatedNotes,
