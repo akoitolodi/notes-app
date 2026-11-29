@@ -26,6 +26,9 @@ import {
   ChevronDown,
   ChevronUp,
   Link2,
+  Paperclip,
+  X,
+  FileText,
 } from 'lucide-react';
 import { chatWithNote } from '../lib/aiFeatures';
 import {
@@ -136,6 +139,8 @@ export default function ChatSheet({
   const [routeNotice, setRouteNotice] = useState(() => getAiJob(jobKey)?.routeNotice || '');
   const [error, setError] = useState(null);
   const [input, setInput] = useState('');
+  const [attachments, setAttachments] = useState([]); // [{ id, kind: 'image'|'doc', name, dataUrl?, text?, chars? }]
+  const [readingFile, setReadingFile] = useState(false);
   const [busy, setBusy] = useState(() => getAiJob(jobKey)?.status === 'running');
   const [deepOn, setDeepOn] = useState(false);
   const [researchOn, setResearchOn] = useState(false);
@@ -143,6 +148,7 @@ export default function ChatSheet({
 
   const listRef = useRef(null);
   const inputRef = useRef(null);
+  const attachInputRef = useRef(null);
 
   // Load sibling folder notes + explicitly [[Wiki-Linked]] notes across unlocked folders for Cross-Note RAG
   // Strictly excludes Zero-AI Vault folders (Passwords & Keys) even when the vault is unlocked!
@@ -270,17 +276,102 @@ export default function ChatSheet({
     cancelAiJob(jobKey);
   };
 
+  const handleAttachFiles = async fileList => {
+    const picked = Array.from(fileList || []).filter(Boolean);
+    if (picked.length === 0) return;
+    if (attachments.length >= 3) {
+      toast('Max 3 attachments per message', { type: 'info' });
+      return;
+    }
+    setReadingFile(true);
+    try {
+      const slotsLeft = 3 - attachments.length;
+      const nextItems = [];
+      for (const f of picked.slice(0, slotsLeft)) {
+        const fname = f.name || 'file';
+        const isImg =
+          /^image\//i.test(f.type || '') || /\.(png|jpe?g|webp|gif|bmp|heic)$/i.test(fname);
+        if (isImg) {
+          const rawUrl = await new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result || ''));
+            reader.onerror = () => reject(new Error(`Could not read ${fname}`));
+            reader.readAsDataURL(f);
+          });
+          let finalUrl = rawUrl;
+          try {
+            const { compressImage } = await import('./ImageManager');
+            finalUrl = await compressImage(rawUrl);
+          } catch {
+            // fallback to uncompressed dataUrl
+          }
+          nextItems.push({
+            id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+            kind: 'image',
+            name: fname,
+            dataUrl: finalUrl,
+          });
+        } else if (/\.(pdf|docx|pptx?|md|txt)$/i.test(fname)) {
+          const { extractDocument } = await import('../lib/docImporter');
+          const doc = await extractDocument(f);
+          const text = String(doc?.markdown || '').trim();
+          if (!text) {
+            toast(`No readable text found in ${fname}`, { type: 'error' });
+            continue;
+          }
+          nextItems.push({
+            id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+            kind: 'doc',
+            name: fname,
+            text,
+            chars: text.length,
+          });
+        } else {
+          const text = String(await f.text()).trim();
+          if (!text) {
+            toast(`${fname} is empty`, { type: 'error' });
+            continue;
+          }
+          nextItems.push({
+            id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+            kind: 'doc',
+            name: fname,
+            text,
+            chars: text.length,
+          });
+        }
+      }
+      if (nextItems.length > 0) {
+        setAttachments(prev => [...prev, ...nextItems].slice(0, 3));
+      }
+    } catch (err) {
+      toast(err.message || 'Could not read attached file', { type: 'error' });
+    } finally {
+      setReadingFile(false);
+    }
+  };
+
   const ask = async (q, overrideOpts = {}) => {
-    const question = String(q || '').trim();
+    const attachedSnapshot = Array.isArray(overrideOpts.attachments)
+      ? overrideOpts.attachments
+      : [...attachments];
+    const rawQ = String(q || '').trim();
+    const question =
+      rawQ ||
+      (attachedSnapshot.length > 0
+        ? `Analyze and explain the attached ${attachedSnapshot.length === 1 ? 'file' : 'files'} cleanly.`
+        : '');
     if (!question || busy) return;
 
+    const attachedMeta = attachedSnapshot.map(a => ({ name: a.name, kind: a.kind }));
     const useDeep = overrideOpts.deep ?? deepOn;
     const useResearch = overrideOpts.research ?? researchOn;
     const useSocratic = overrideOpts.socratic ?? socraticOn;
     const historySnapshot = [...messages];
 
     setError(null);
-    setPending(question);
+    setPending({ text: question, attachments: attachedMeta });
+    if (!overrideOpts.keepAttachments) setAttachments([]);
     setStreamingText('');
     setLiveReasoning('');
     setRouteNotice('');
@@ -297,7 +388,7 @@ export default function ChatSheet({
       await startAiJob({
         key: jobKey,
         label: `AI Chat · ${note?.title || 'Note'}`,
-        meta: { type: 'chat', noteId: note?.id || null, question },
+        meta: { type: 'chat', noteId: note?.id || null, question, attachments: attachedMeta },
         runner: async ({ signal, setStatus, setStreamingText: pushStream, setReasoningText, setRouteNotice: pushRoute }) => {
           let switchedRoute = '';
           let lastPartial = '';
@@ -319,6 +410,7 @@ export default function ChatSheet({
               learnerContext,
               history: historySnapshot,
               question,
+              attachments: attachedSnapshot,
               style,
               deep: useDeep,
               research: useResearch,
@@ -349,13 +441,19 @@ export default function ChatSheet({
               ...(res.relatedNotes?.length ? { relatedNotes: res.relatedNotes } : {}),
             };
 
+            const userMsg = {
+              role: 'user',
+              content: question,
+              ...(attachedMeta.length > 0 ? { attachments: attachedMeta } : {}),
+            };
+
             // Read latest persisted chat so concurrent background updates never clobber
             let baseHistory = historySnapshot;
             if (note?.id) {
               const latest = await db.notes.get(note.id).catch(() => null);
               if (latest && Array.isArray(latest.chat)) baseHistory = cleanHistory(latest.chat);
             }
-            const done = [...baseHistory, { role: 'user', content: question }, assistantMsg];
+            const done = [...baseHistory, userMsg, assistantMsg];
             if (note?.id) {
               await db.notes.update(note.id, { chat: done, updatedAt: Date.now() }).catch(() => {});
             }
@@ -373,7 +471,7 @@ export default function ChatSheet({
               }
               const done = [
                 ...baseHistory,
-                { role: 'user', content: question },
+                { role: 'user', content: question, ...(attachedMeta.length > 0 ? { attachments: attachedMeta } : {}) },
                 { role: 'assistant', content: `${lastPartial.trim()}\n\n_(stopped)_` },
               ];
               if (note?.id) {
@@ -393,7 +491,7 @@ export default function ChatSheet({
 
   const send = () => {
     const q = input.trim();
-    if (!q || busy) return;
+    if ((!q && attachments.length === 0) || busy) return;
     setInput('');
     ask(q);
   };
@@ -590,12 +688,36 @@ export default function ChatSheet({
                 </div>
               </>
             ) : (
-              m.content
+              <>
+                {Array.isArray(m.attachments) && m.attachments.length > 0 && (
+                  <div className="chat-msg-attachments">
+                    {m.attachments.map((att, aIdx) => (
+                      <span key={aIdx} className="chat-msg-att-pill">
+                        <FileText size={10} /> {att.name}
+                      </span>
+                    ))}
+                  </div>
+                )}
+                {m.content}
+              </>
             )}
           </div>
         ))}
 
-        {pending && <div className="chat-msg user">{pending}</div>}
+        {pending && (
+          <div className="chat-msg user">
+            {Array.isArray(pending?.attachments) && pending.attachments.length > 0 && (
+              <div className="chat-msg-attachments">
+                {pending.attachments.map((att, aIdx) => (
+                  <span key={aIdx} className="chat-msg-att-pill">
+                    <FileText size={10} /> {att.name}
+                  </span>
+                ))}
+              </div>
+            )}
+            {typeof pending === 'string' ? pending : pending?.text}
+          </div>
+        )}
 
         {busy && (
           <div className="chat-msg assistant">
@@ -618,13 +740,36 @@ export default function ChatSheet({
             <button
               type="button"
               className="btn btn-primary btn-sm"
-              onClick={() => ask(pending)}
+              onClick={() => ask(typeof pending === 'string' ? pending : pending?.text || '')}
             >
               Retry
             </button>
           </div>
         )}
       </div>
+
+      {attachments.length > 0 && (
+        <div className="chat-attach-strip">
+          {attachments.map(att => (
+            <div key={att.id} className="chat-attach-chip">
+              {att.kind === 'image' ? (
+                <img src={att.dataUrl} alt={att.name} className="chat-attach-thumb" />
+              ) : (
+                <FileText size={14} style={{ flexShrink: 0 }} />
+              )}
+              <span title={att.name}>{att.name}</span>
+              <button
+                type="button"
+                className="chat-attach-remove"
+                aria-label={`Remove ${att.name}`}
+                onClick={() => setAttachments(prev => prev.filter(x => x.id !== att.id))}
+              >
+                <X size={13} />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
 
       <div className="chat-toggles">
         <button
@@ -667,6 +812,32 @@ export default function ChatSheet({
       </div>
 
       <div className="chat-input-bar">
+        <input
+          ref={attachInputRef}
+          type="file"
+          accept="image/*,.pdf,.docx,.pptx,.ppt,.md,.txt,.csv,.json,.js,.ts,.jsx,.tsx,.py,.java,.c,.cpp,.html,.css,.sql,.xml"
+          multiple
+          style={{ display: 'none' }}
+          onChange={e => {
+            const files = e.target.files;
+            if (files?.length) handleAttachFiles(files);
+            e.target.value = '';
+          }}
+        />
+        <button
+          type="button"
+          className="chat-attach-btn"
+          disabled={busy || readingFile}
+          onClick={() => attachInputRef.current?.click()}
+          aria-label="Attach image, PDF, DOCX, PPTX, or text/code file"
+          title="Attach Photo, PDF, DOCX, PPTX, TXT, CSV, JSON or Code"
+        >
+          {readingFile ? (
+            <span className="spinner" style={{ width: 14, height: 14 }} />
+          ) : (
+            <Paperclip size={17} />
+          )}
+        </button>
         <textarea
           ref={inputRef}
           rows={1}
@@ -684,7 +855,7 @@ export default function ChatSheet({
               ? 'Share your reasoning or ask for a hint…'
               : researchOn
                 ? 'Enter a topic or question to research…'
-                : 'Ask a question… (Shift+Enter for new line)'
+                : 'Ask a question or attach photo/PDF…'
           }
           autoFocus
         />
@@ -703,7 +874,7 @@ export default function ChatSheet({
             type="button"
             className="chat-send"
             onClick={send}
-            disabled={!input.trim()}
+            disabled={!input.trim() && attachments.length === 0}
             aria-label="Send message"
           >
             <Send size={17} />

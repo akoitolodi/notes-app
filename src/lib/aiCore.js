@@ -211,6 +211,7 @@ export async function aiText({
 export async function aiTextStream({
   system,
   user,
+  imageDataUrl = null,
   maxTokens = 2048,
   timeoutMs = 180000,
   history = [],
@@ -233,14 +234,14 @@ export async function aiTextStream({
       history,
       modelOverride,
       useReasoning,
-      task,
+      task: imageDataUrl && !useReasoning ? 'vision' : task,
       signal,
       onFallback,
       onRouteSwitch,
     });
   }
 
-  const messages = buildMessages({ system, user, history });
+  const messages = buildMessages({ system, user, imageDataUrl, history });
   const isDirect = getAiMode() === 'direct';
 
   if (!isDirect) {
@@ -258,7 +259,7 @@ export async function aiTextStream({
     });
   }
 
-  const effectiveTask = useReasoning ? 'reasoning' : task || 'balanced';
+  const effectiveTask = useReasoning ? 'reasoning' : imageDataUrl ? 'vision' : task || 'balanced';
   const candidates = selectCandidatesForTask({
     task: effectiveTask,
     useReasoning,

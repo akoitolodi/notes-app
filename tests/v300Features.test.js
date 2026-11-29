@@ -373,20 +373,20 @@ describe('v3.0.0 — 5. GitHub Gist Cloud Backup, Vault Exclusion & In-App Updat
   });
 
   it('compareSemver & checkForAppUpdate detect newer GitHub release APK accurately', async () => {
-    expect(APP_VERSION).toBe('3.5.0');
-    expect(compareSemver('3.5.0', '3.4.0')).toBe(1);
-    expect(compareSemver('3.4.0', '3.5.0')).toBe(-1);
-    expect(compareSemver('v3.5.0', '3.5.0')).toBe(0);
+    expect(APP_VERSION).toBe('3.5.1');
+    expect(compareSemver('3.5.1', '3.5.0')).toBe(1);
+    expect(compareSemver('3.5.0', '3.5.1')).toBe(-1);
+    expect(compareSemver('v3.5.1', '3.5.1')).toBe(0);
 
     const upd = await checkForAppUpdate({
-      currentVersion: '3.4.0',
+      currentVersion: '3.5.0',
       fetchImpl: async () => ({
         ok: true,
         json: async () => ({
-          tag_name: 'v3.5.0',
-          name: 'Notes by Bai v3.5.0',
-          body: 'In-App Bug Reporter, Auto Update Banner & Native Interactive Topic Studio',
-          html_url: 'https://github.com/akoitolodi/notes-app/releases/tag/v3.5.0',
+          tag_name: 'v3.5.1',
+          name: 'Notes by Bai v3.5.1',
+          body: 'Chat Multi-File & Image Vision Attachments',
+          html_url: 'https://github.com/akoitolodi/notes-app/releases/tag/v3.5.1',
           assets: [{ name: 'Notes-by-Bai.apk', browser_download_url: 'https://example.com/app.apk' }],
         }),
       }),
@@ -816,5 +816,16 @@ describe('v3.5.0 — Bug Reporter, Auto-Updater & Native Interactive Topic Studi
     expect(spec.flowSteps).toHaveLength(1);
     expect(spec.matchActivity.pairs).toHaveLength(1);
     expect(spec.scenarios[0].options).toHaveLength(2);
+  });
+
+  it('wires multi-file & image vision attachments across ChatSheet and aiFeatures', () => {
+    const chatSrc = fs.readFileSync(path.join(root, 'src/components/ChatSheet.jsx'), 'utf8');
+    expect(chatSrc).toContain('handleAttachFiles');
+    expect(chatSrc).toContain('.pdf,.docx,.pptx');
+    expect(chatSrc).toContain('image/*');
+
+    const featSrc = fs.readFileSync(path.join(root, 'src/lib/aiFeatures.js'), 'utf8');
+    expect(featSrc).toContain('ATTACHED CHAT FILES');
+    expect(featSrc).toContain('imageDataUrl');
   });
 });

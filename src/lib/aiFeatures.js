@@ -46,6 +46,7 @@ export async function chatWithNote({
   learnerContext = '',
   history = [],
   question,
+  attachments = [],
   style,
   deep = false,
   research = false,
@@ -67,6 +68,25 @@ export async function chatWithNote({
   const sLine = getStyleLine(style);
   const modeDirective = getChatModeDirective(noteMode);
   const lang = "Reply in the note's language.";
+
+  const safeAttachments = Array.isArray(attachments) ? attachments : [];
+  const imageAtt = safeAttachments.find(a => a && a.kind === 'image' && a.dataUrl);
+  const imageDataUrl = imageAtt ? imageAtt.dataUrl : null;
+  const docAtts = safeAttachments.filter(a => a && a.kind !== 'image' && String(a.text || '').trim());
+  let attachmentBlock = '';
+  if (docAtts.length > 0) {
+    let budget = 10000;
+    const parts = [];
+    for (const d of docAtts) {
+      if (budget <= 200) break;
+      const chunk = String(d.text || '').slice(0, Math.min(budget, 5000)).trim();
+      budget -= chunk.length;
+      parts.push(`[Attached File: ${d.name || 'Document'}]\n${chunk}`);
+    }
+    if (parts.length > 0) {
+      attachmentBlock = `\nATTACHED CHAT FILES:\n---\n${parts.join('\n\n')}\n---`;
+    }
+  }
 
   const cleanHistory = history
     .filter(m => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
@@ -125,12 +145,14 @@ NOTE:
 ---
 ${noteSlice}
 ---
+${attachmentBlock}
 ${crossBlock}
 ${researchBlock}`;
 
     const text = await aiTextStream({
       system: sys,
       user: question,
+      imageDataUrl,
       history: cleanHistory.slice(-8),
       maxTokens: 900,
       timeoutMs: 180000,
@@ -169,6 +191,7 @@ NOTE:
 ---
 ${noteSlice.slice(0, 6000)}
 ---
+${attachmentBlock}
 ${crossBlock}
 ${researchBlock}`;
 
@@ -176,6 +199,7 @@ ${researchBlock}`;
     const text = await aiTextStream({
       system: deepSys,
       user: question,
+      imageDataUrl,
       history: cleanHistory.slice(-8),
       maxTokens: 2400,
       timeoutMs: 180000,
@@ -223,6 +247,7 @@ NOTE:
 ---
 ${noteSlice.slice(0, 4500)}
 ---
+${attachmentBlock}
 ${crossBlock}
 ${researchBlock || '(No external sources returned — answer from the notes and clearly state that external search returned no hits.)'}`;
 
@@ -230,6 +255,7 @@ ${researchBlock || '(No external sources returned — answer from the notes and 
     const text = await aiTextStream({
       system: sys,
       user: question,
+      imageDataUrl,
       history: cleanHistory.slice(-6),
       maxTokens: 1800,
       timeoutMs: 180000,
@@ -276,6 +302,7 @@ ${researchBlock || '(No external sources returned — answer from the notes and 
 ${memoryBlock}
 NOTE TITLE: ${title || 'Untitled'} (${subject || 'General'})
 ${focusHint}
+${attachmentBlock}
 ${crossBlock}
 
 GUIDELINES:
@@ -293,6 +320,7 @@ ${
   const text = await aiTextStream({
     system: sys,
     user: question,
+    imageDataUrl,
     history: cleanHistory.slice(-6),
     maxTokens: 1400,
     timeoutMs: 180000,
