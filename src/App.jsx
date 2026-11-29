@@ -12,6 +12,7 @@ import AppNavShell from './components/AppNavShell';
 import { db, ensureSeeded, purgeOldTrash, noteHasContent, getHomeSummary } from './store/db';
 import { lockVault, subscribeVault } from './lib/vault';
 import { subscribeAiJobs, subscribeAiJobDone } from './lib/aiTaskRunner';
+import { checkForAppUpdateAuto, dismissUpdateVersion, isUpdateDismissed } from './lib/appUpdater';
 import { useDialog } from './components/ui/DialogProvider';
 
 const HOME_CACHE_KEY = 'aicn:homeCache:v1';
@@ -89,6 +90,7 @@ export default function App() {
   const { toast } = useDialog();
   const [sidebarTick, setSidebarTick] = useState(0);
   const [bgAiJobs, setBgAiJobs] = useState([]);
+  const [availableUpdate, setAvailableUpdate] = useState(null);
   const [navBadges, setNavBadges] = useState({ unreadAnn: 0, dueCards: 0 });
   const noteIdRef = useRef(null);
   noteIdRef.current = note?.id || null;
@@ -114,6 +116,25 @@ export default function App() {
       unsubDone();
     };
   }, [toast]);
+
+  // Silent startup release check (cached 6h) so friends see update banner automatically
+  useEffect(() => {
+    if (!ready) return undefined;
+    let live = true;
+    const t = setTimeout(() => {
+      checkForAppUpdateAuto()
+        .then(res => {
+          if (live && res?.hasUpdate && !isUpdateDismissed(res.latestVersion)) {
+            setAvailableUpdate(res);
+          }
+        })
+        .catch(() => {});
+    }, 2400);
+    return () => {
+      live = false;
+      clearTimeout(t);
+    };
+  }, [ready]);
   const [isWide, setIsWide] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 900 : false
   );
@@ -976,6 +997,37 @@ export default function App() {
   // Unified stable shell — resizing across 900px never unmounts NoteEditor or loses state!
   return (
     <div className="app-root">
+      {availableUpdate?.hasUpdate && (
+        <div className="update-ready-banner" role="region" aria-label="App update available">
+          <div style={{ minWidth: 0, flex: 1 }}>
+            <div style={{ fontSize: 12.5, fontWeight: 750, color: 'var(--text)' }}>
+              Update v{availableUpdate.latestVersion} available
+            </div>
+            <div style={{ fontSize: 11, color: 'var(--text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              Tap Download APK for the latest fixes &amp; upgrades
+            </div>
+          </div>
+          <a
+            href={availableUpdate.downloadUrl || availableUpdate.releaseUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="btn btn-primary btn-sm"
+            style={{ textDecoration: 'none', flexShrink: 0 }}
+          >
+            Download
+          </a>
+          <button
+            type="button"
+            className="row-action-chip"
+            onClick={() => {
+              dismissUpdateVersion(availableUpdate.latestVersion);
+              setAvailableUpdate(null);
+            }}
+          >
+            Later
+          </button>
+        </div>
+      )}
       <div className={`split-shell${isWide ? ' is-wide' : ''}${!focusedHideNav ? ' has-app-nav' : ''}`}>
         {isWide && !focusedHideNav && (
           <AppNavShell

@@ -4,6 +4,16 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, it, expect, beforeEach } from 'vitest';
 
+if (typeof globalThis.localStorage === 'undefined') {
+  const _store = new Map();
+  globalThis.localStorage = {
+    getItem: k => (_store.has(k) ? _store.get(k) : null),
+    setItem: (k, v) => _store.set(k, String(v)),
+    removeItem: k => _store.delete(k),
+    clear: () => _store.clear(),
+  };
+}
+
 import {
   sanitizeCalendarLine,
   sanitizeCalendarTitle,
@@ -23,11 +33,19 @@ import {
 } from '../src/lib/aiTaskRunner';
 import { classifyResearchDomain, scoreResearchResult } from '../src/lib/research';
 import {
+  getOrCreateInstallId,
+  setReporterName,
+  recordAppError,
+  clearAppErrors,
+  buildGitHubIssueUrl,
+} from '../src/lib/bugReporter';
+import {
   detectSyllabusMaterial,
   scanLocalCoursesForSyllabus,
   condenseSyllabusText,
   parseSyllabusOutlineOffline,
   normalizeSyllabusData,
+  normalizeInteractiveStudioSpec,
   selectSimulatorArchetype,
   validateInteractiveWidgetHtml,
   injectWidgetBridge,
@@ -53,7 +71,15 @@ import {
   publishBaiDropGist,
   fetchBaiDropGist,
 } from '../src/lib/githubSync';
-import { APP_VERSION, compareSemver, checkForAppUpdate } from '../src/lib/appUpdater';
+import {
+  APP_VERSION,
+  compareSemver,
+  checkForAppUpdate,
+  getCachedUpdateInfo,
+  dismissUpdateVersion,
+  isUpdateDismissed,
+  UPDATE_CACHE_KEY,
+} from '../src/lib/appUpdater';
 import { buildWidgetSnapshot } from '../src/lib/widgetBridge';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -347,20 +373,20 @@ describe('v3.0.0 — 5. GitHub Gist Cloud Backup, Vault Exclusion & In-App Updat
   });
 
   it('compareSemver & checkForAppUpdate detect newer GitHub release APK accurately', async () => {
-    expect(APP_VERSION).toBe('3.4.0');
-    expect(compareSemver('3.4.0', '3.3.1')).toBe(1);
-    expect(compareSemver('3.3.1', '3.4.0')).toBe(-1);
-    expect(compareSemver('v3.4.0', '3.4.0')).toBe(0);
+    expect(APP_VERSION).toBe('3.5.0');
+    expect(compareSemver('3.5.0', '3.4.0')).toBe(1);
+    expect(compareSemver('3.4.0', '3.5.0')).toBe(-1);
+    expect(compareSemver('v3.5.0', '3.5.0')).toBe(0);
 
     const upd = await checkForAppUpdate({
-      currentVersion: '3.3.1',
+      currentVersion: '3.4.0',
       fetchImpl: async () => ({
         ok: true,
         json: async () => ({
-          tag_name: 'v3.4.0',
-          name: 'Notes by Bai v3.4.0',
-          body: 'Single-Pass Live Deep Think, Adaptive Multi-Source Research & Background AI Runner',
-          html_url: 'https://github.com/akoitolodi/notes-app/releases/tag/v3.4.0',
+          tag_name: 'v3.5.0',
+          name: 'Notes by Bai v3.5.0',
+          body: 'In-App Bug Reporter, Auto Update Banner & Native Interactive Topic Studio',
+          html_url: 'https://github.com/akoitolodi/notes-app/releases/tag/v3.5.0',
           assets: [{ name: 'Notes-by-Bai.apk', browser_download_url: 'https://example.com/app.apk' }],
         }),
       }),
@@ -722,5 +748,73 @@ describe('v3.4.0 — Single-Pass Live Thinking, Adaptive Multi-Source Research &
     const src = fs.readFileSync(path.join(root, 'src/lib/aiFeatures.js'), 'utf8');
     expect(src).not.toContain('Pass 1/2');
     expect(src).not.toContain('Pass 2/2');
+  });
+});
+
+describe('v3.5.0 — Bug Reporter, Auto-Updater & Native Interactive Topic Studio', () => {
+  it('generates persistent Install ID, redacts secret keys in logs, and builds GitHub Issue URL', () => {
+    clearAppErrors();
+    const id1 = getOrCreateInstallId();
+    const id2 = getOrCreateInstallId();
+    expect(id1).toMatch(/^BAI-[A-Z0-9]{4,}$/);
+    expect(id2).toBe(id1);
+
+    setReporterName('Juan');
+    const logged = recordAppError(new Error('Failed with key ghp_1234567890abcdef and AIzaSyD1234567890123'), 'ChatSheet');
+    expect(logged.message).not.toContain('ghp_1234567890abcdef');
+    expect(logged.message).not.toContain('AIzaSyD1234567890123');
+    expect(logged.message).toContain('[REDACTED_KEY]');
+
+    const issueUrl = buildGitHubIssueUrl({
+      title: 'Syllabus crash',
+      description: 'Tapped launch studio',
+      screen: 'Syllabus',
+    });
+    expect(issueUrl).toContain('https://github.com/akoitolodi/notes-app/issues/new?');
+    const decoded = decodeURIComponent(issueUrl);
+    expect(decoded).toContain(id1);
+    expect(decoded).toContain('Juan');
+  });
+
+  it('caches release update info and tracks dismissed versions cleanly', () => {
+    localStorage.setItem(
+      UPDATE_CACHE_KEY,
+      JSON.stringify({ latestVersion: '9.9.9', downloadUrl: 'https://example.com/a.apk', checkedAt: Date.now() })
+    );
+    const cached = getCachedUpdateInfo('3.5.0');
+    expect(cached?.hasUpdate).toBe(true);
+
+    dismissUpdateVersion('9.9.9');
+    expect(isUpdateDismissed('v9.9.9')).toBe(true);
+    expect(isUpdateDismissed('9.9.8')).toBe(false);
+  });
+
+  it('normalizes InteractiveTopicStudio flows, match pairs, and troubleshoot scenarios', () => {
+    const spec = normalizeInteractiveStudioSpec(
+      {
+        title: 'Ethernet Cable & OSI Studio',
+        flowSteps: [
+          { label: 'Physical Layer', badge: 'Layer 1', role: 'Transmits raw bits', failureEffect: 'No link LED' },
+        ],
+        matchActivity: {
+          prompt: 'Match T568B pins',
+          pairs: [{ left: 'Pin 1', right: 'White-Orange (TX+)' }],
+        },
+        scenarios: [
+          {
+            situation: 'Link light is off after crimping',
+            symptomBadge: 'No Link',
+            options: [
+              { label: 'Check TX pair pins 1-2 & 3-6', correct: true, feedback: 'Swapped pairs break auto-negotiation.' },
+              { label: 'Restart browser', correct: false, feedback: 'Layer 1 wiring issue.' },
+            ],
+          },
+        ],
+      },
+      { title: 'Networking Basics' }
+    );
+    expect(spec.flowSteps).toHaveLength(1);
+    expect(spec.matchActivity.pairs).toHaveLength(1);
+    expect(spec.scenarios[0].options).toHaveLength(2);
   });
 });

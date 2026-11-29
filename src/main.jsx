@@ -5,12 +5,14 @@ import React from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
 import { applySettings } from './theme';
+import { installGlobalErrorCapture } from './lib/bugReporter';
 import ErrorBoundary from './components/ui/ErrorBoundary';
 import DialogProvider from './components/ui/DialogProvider';
 import './styles.css';
 
 // Apply saved theme / accent / font-size before first paint
 applySettings();
+installGlobalErrorCapture();
 
 // Register service worker for offline support + installability (skip inside native Capacitor WebView)
 const isNative = Boolean(typeof window !== 'undefined' && window.Capacitor?.isNativePlatform?.());

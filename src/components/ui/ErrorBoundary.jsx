@@ -3,7 +3,8 @@
  * Reload and Copy Details instead of nuking #root.innerHTML.
  */
 import React from 'react';
-import { AlertTriangle, RotateCw, Copy } from 'lucide-react';
+import { AlertTriangle, RotateCw, Copy, Bug } from 'lucide-react';
+import { recordAppError, buildGitHubIssueUrl } from '../../lib/bugReporter';
 
 export default class ErrorBoundary extends React.Component {
   constructor(props) {
@@ -17,6 +18,7 @@ export default class ErrorBoundary extends React.Component {
 
   componentDidCatch(error, info) {
     console.error('[ErrorBoundary]', error, info);
+    recordAppError(error, 'React ErrorBoundary');
     this.setState({ info });
   }
 
@@ -58,6 +60,24 @@ export default class ErrorBoundary extends React.Component {
           <button className="btn btn-ghost error-copy-btn" onClick={this.handleCopy}>
             <Copy size={14} /> {this.state.copied ? 'Copied error details' : 'Copy error details'}
           </button>
+          <a
+            href={buildGitHubIssueUrl({
+              title: msg,
+              description: `App crashed with: ${msg}`,
+              screen: 'Crash Recovery Screen',
+              extraError: {
+                context: 'ErrorBoundary',
+                message: msg,
+                stack: `${this.state.error?.stack || ''}\n${this.state.info?.componentStack || ''}`,
+              },
+            })}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="btn btn-secondary error-copy-btn"
+            style={{ textDecoration: 'none', marginTop: 6 }}
+          >
+            <Bug size={14} /> Report Bug on GitHub
+          </a>
         </div>
       </div>
     );

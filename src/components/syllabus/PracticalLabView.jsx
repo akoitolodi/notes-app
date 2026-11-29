@@ -4,7 +4,7 @@
  *  - Tier 2: AI-generated declarative Formula Calculators (live safe math) & Case Simulators
  *  - Tier 3: On-demand sandboxed HTML/CSS/JS custom interactive simulator (<iframe sandbox="allow-scripts">)
  */
-import { useState, useMemo, useEffect, useRef, lazy, Suspense } from 'react';
+import { useState, useMemo, useEffect, lazy, Suspense } from 'react';
 import {
   Play,
   Sparkles,
@@ -14,20 +14,19 @@ import {
   Lightbulb,
   RotateCw,
   Code2,
-  Maximize2,
-  Minimize2,
 } from 'lucide-react';
 import { executeCode } from '../../lib/codeRunner';
 import {
   evaluateFormulaSafe,
   generatePracticalLabSpec,
   evaluatePracticalAttempt,
-  buildCustomInteractiveToolHtml,
+  generateInteractiveTopicStudio,
   selectSimulatorArchetype,
   getSyllabusTopicCache,
   putSyllabusTopicCache,
 } from '../../lib/syllabusEngine';
 import { startAiJob, getAiJob, clearAiJob, subscribeAiJobs } from '../../lib/aiTaskRunner';
+import InteractiveTopicStudio from './InteractiveTopicStudio';
 import MarkdownContent from '../ui/MarkdownContent';
 import { useDialog } from '../ui/DialogProvider';
 
@@ -41,13 +40,13 @@ export default function PracticalLabView({
   topic,
   verifiedSources = [],
   cachedLabSpec = null,
-  cachedWidgetHtml = '',
+  cachedStudioSpec = null,
   onCacheUpdate,
   onPracticed,
 }) {
   const { toast } = useDialog();
   const labJobKey = `syl-lab:${syllabus?.id}:${topic?.slug}`;
-  const widgetJobKey = `syl-widget:${syllabus?.id}:${topic?.slug}`;
+  const studioJobKey = `syl-studio:${syllabus?.id}:${topic?.slug}`;
   const cacheKey = `syl:${syllabus?.id}:${topic?.slug}`;
 
   const [labSpec, setLabSpec] = useState(cachedLabSpec);
@@ -72,16 +71,13 @@ export default function PracticalLabView({
   const [grading, setGrading] = useState(false);
   const [gradeResult, setGradeResult] = useState(null);
 
-  // Tier 3 custom sandboxed interactive HTML simulator
-  const [widgetHtml, setWidgetHtml] = useState(cachedWidgetHtml || '');
-  const [buildingWidget, setBuildingWidget] = useState(
-    () => getAiJob(widgetJobKey)?.status === 'running'
+  // Tier 3 Native Interactive Topic Studio (Trace + Match Lab + Troubleshoot)
+  const [studioSpec, setStudioSpec] = useState(cachedStudioSpec || null);
+  const [buildingStudio, setBuildingStudio] = useState(
+    () => getAiJob(studioJobKey)?.status === 'running'
   );
-  const [widgetHeight, setWidgetHeight] = useState(480);
-  const [widgetFullscreen, setWidgetFullscreen] = useState(false);
   const [customFocus, setCustomFocus] = useState('');
   const [showHint, setShowHint] = useState(false);
-  const iframeRef = useRef(null);
 
   const archetype = useMemo(() => selectSimulatorArchetype(syllabus, topic), [syllabus, topic]);
 
@@ -105,36 +101,22 @@ export default function PracticalLabView({
         clearAiJob(labJobKey);
       }
 
-      const wJob = getAiJob(widgetJobKey);
-      if (wJob?.status === 'running') {
-        setBuildingWidget(true);
-      } else if (wJob?.status === 'done' && wJob.result) {
-        setBuildingWidget(false);
-        setWidgetHtml(wJob.result);
-        onCacheUpdate?.({ widgetHtml: wJob.result });
-        clearAiJob(widgetJobKey);
-      } else if (wJob?.status === 'error' || wJob?.status === 'cancelled') {
-        setBuildingWidget(false);
-        clearAiJob(widgetJobKey);
+      const sJob = getAiJob(studioJobKey);
+      if (sJob?.status === 'running') {
+        setBuildingStudio(true);
+      } else if (sJob?.status === 'done' && sJob.result) {
+        setBuildingStudio(false);
+        setStudioSpec(sJob.result);
+        onCacheUpdate?.({ studioSpec: sJob.result });
+        clearAiJob(studioJobKey);
+      } else if (sJob?.status === 'error' || sJob?.status === 'cancelled') {
+        setBuildingStudio(false);
+        clearAiJob(studioJobKey);
       }
     };
     syncJobs();
     return subscribeAiJobs(syncJobs);
-  }, [labJobKey, widgetJobKey]);
-
-  useEffect(() => {
-    const onMsg = e => {
-      if (!iframeRef.current || e.source !== iframeRef.current.contentWindow) return;
-      if (e.data && e.data.type === 'bai-widget-height') {
-        const nextH = Number(e.data.height);
-        if (Number.isFinite(nextH) && nextH > 120) {
-          setWidgetHeight(Math.max(380, Math.min(780, Math.round(nextH) + 12)));
-        }
-      }
-    };
-    window.addEventListener('message', onMsg);
-    return () => window.removeEventListener('message', onMsg);
-  }, []);
+  }, [labJobKey, studioJobKey]);
 
   const computedOutputs = useMemo(() => {
     if (!labSpec || labSpec.mode !== 'formula-calc') return [];
@@ -225,43 +207,37 @@ export default function PracticalLabView({
     }
   };
 
-  const handleBuildCustomWidget = async () => {
-    if (buildingWidget) return;
-    setBuildingWidget(true);
+  const handleBuildStudio = async () => {
+    if (buildingStudio) return;
+    setBuildingStudio(true);
     try {
-      const theme =
-        typeof document !== 'undefined' &&
-        document.documentElement.getAttribute('data-theme') === 'dark'
-          ? 'dark'
-          : 'light';
       const focusPrompt = customFocus.trim();
-      const html = await startAiJob({
-        key: widgetJobKey,
-        label: `Interactive Simulator · ${topic.title}`,
-        meta: { type: 'syllabus-widget', syllabusId: syllabus.id, slug: topic.slug },
+      const builtSpec = await startAiJob({
+        key: studioJobKey,
+        label: `Topic Studio · ${topic.title}`,
+        meta: { type: 'syllabus-studio', syllabusId: syllabus.id, slug: topic.slug },
         runner: async ({ signal }) => {
-          const built = await buildCustomInteractiveToolHtml({
+          const built = await generateInteractiveTopicStudio({
             syllabus,
             topic,
             verifiedSources,
-            theme,
             userPrompt: focusPrompt,
             signal,
           });
           const prev = (await getSyllabusTopicCache(cacheKey)) || {};
-          await putSyllabusTopicCache(cacheKey, syllabus.id, { ...prev, widgetHtml: built });
+          await putSyllabusTopicCache(cacheKey, syllabus.id, { ...prev, studioSpec: built });
           return built;
         },
       });
-      setWidgetHtml(html);
-      onCacheUpdate?.({ widgetHtml: html });
-      toast('Interactive simulator built & cached offline!', { type: 'success' });
+      setStudioSpec(builtSpec);
+      onCacheUpdate?.({ studioSpec: builtSpec });
+      toast('Interactive Topic Studio ready & cached offline!', { type: 'success' });
     } catch (err) {
       if (!err?.isCancelled) {
-        toast(err.message || 'Could not build interactive tool', { type: 'error' });
+        toast(err.message || 'Could not build interactive topic studio', { type: 'error' });
       }
     } finally {
-      setBuildingWidget(false);
+      setBuildingStudio(false);
     }
   };
 
@@ -541,31 +517,31 @@ export default function PracticalLabView({
         </div>
       )}
 
-      {/* Tier 3: On-Demand Custom Interactive HTML/JS Simulator (Sandboxed) */}
+      {/* Tier 3: Native Interactive Topic Studio (Trace + Match Lab + Troubleshoot) */}
       <div className="explanation-card mt-10">
         <div className="flex items-start justify-between gap-8" style={{ flexWrap: 'wrap' }}>
           <div style={{ flex: '1 1 200px', minWidth: 0 }}>
             <span className="practical-archetype-pill">{archetype.label}</span>
             <div style={{ fontSize: 14.5, fontWeight: 750, marginTop: 4 }}>
-              Tier 3 Interactive Simulator
+              Interactive Topic Studio
             </div>
             <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>
-              Engineers a bespoke visual SVG/Canvas playground, presets, live breakdown &amp; challenge — cached offline.
+              Trace stage-by-stage flows, test failure impacts, build matches &amp; troubleshoot real scenarios.
             </div>
           </div>
           <button
             type="button"
             className="btn btn-primary btn-sm"
-            disabled={buildingWidget}
-            onClick={handleBuildCustomWidget}
+            disabled={buildingStudio}
+            onClick={handleBuildStudio}
           >
-            {buildingWidget ? (
+            {buildingStudio ? (
               <>
-                <span className="spinner" style={{ width: 12, height: 12 }} /> Engineering Lab…
+                <span className="spinner" style={{ width: 12, height: 12 }} /> Building Studio…
               </>
             ) : (
               <>
-                <Wrench size={13} /> {widgetHtml ? 'Upgrade / Rebuild' : 'Build Interactive Lab'}
+                <Wrench size={13} /> {studioSpec ? 'Rebuild Studio' : 'Launch Topic Studio'}
               </>
             )}
           </button>
@@ -576,57 +552,11 @@ export default function PracticalLabView({
           className="input-field mt-8"
           value={customFocus}
           onChange={e => setCustomFocus(e.target.value)}
-          placeholder="Optional focus (e.g. include VLSM steps, vector sliders, or packet loss toggle)…"
-          disabled={buildingWidget}
+          placeholder="Optional focus (e.g. T568A/T568B wiring, OSI headers, VLSM steps)…"
+          disabled={buildingStudio}
         />
 
-        {widgetHtml && (
-          <>
-            <div className="practical-widget-toolbar mt-10">
-              <span style={{ fontSize: 11.5, color: 'var(--text-secondary)', fontWeight: 600 }}>
-                Sandboxed Interactive Canvas · Auto-sized ({widgetHeight}px)
-              </span>
-              <button
-                type="button"
-                className="row-action-chip"
-                onClick={() => setWidgetFullscreen(true)}
-              >
-                <Maximize2 size={12} /> Fullscreen
-              </button>
-            </div>
-            <iframe
-              ref={iframeRef}
-              title={`${topic.title} Interactive Simulator`}
-              sandbox="allow-scripts"
-              srcDoc={widgetHtml}
-              style={{ height: widgetHeight }}
-              className="practical-widget-frame mt-6"
-            />
-          </>
-        )}
-
-        {widgetFullscreen && widgetHtml && (
-          <div className="practical-widget-fullscreen" role="dialog" aria-modal="true">
-            <div className="practical-widget-fullscreen-bar">
-              <span style={{ fontSize: 13.5, fontWeight: 750, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {topic.title} — {archetype.label}
-              </span>
-              <button
-                type="button"
-                className="row-action-chip active-chip"
-                onClick={() => setWidgetFullscreen(false)}
-              >
-                <Minimize2 size={13} /> Exit Fullscreen
-              </button>
-            </div>
-            <iframe
-              title={`${topic.title} Interactive Simulator Fullscreen`}
-              sandbox="allow-scripts"
-              srcDoc={widgetHtml}
-              className="practical-widget-fullscreen-frame"
-            />
-          </div>
-        )}
+        {studioSpec && <InteractiveTopicStudio studioSpec={studioSpec} topicTitle={topic.title} />}
       </div>
     </div>
   );

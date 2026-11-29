@@ -33,6 +33,7 @@ import {
   RefreshCw,
   CheckCircle2,
   QrCode,
+  Bug,
 } from 'lucide-react';
 import {
   THEME_KEY,
@@ -133,7 +134,15 @@ import {
   restoreCloudBackupFromGist,
   fetchBaiDropGist,
 } from '../lib/githubSync';
-import { APP_VERSION, checkForAppUpdate } from '../lib/appUpdater';
+import { APP_VERSION, checkForAppUpdate, getCachedUpdateInfo } from '../lib/appUpdater';
+import {
+  getOrCreateInstallId,
+  getReporterName,
+  setReporterName,
+  getRecentAppErrors,
+  buildGitHubIssueUrl,
+  shareOrCopyBugReport,
+} from '../lib/bugReporter';
 import { speakSegment } from '../lib/audioStudy';
 import PinLockSheet from './PinLockSheet';
 import { useDialog } from './ui/DialogProvider';
@@ -300,7 +309,11 @@ export default function SettingsScreen({
   const [restoringGh, setRestoringGh] = useState(false);
 
   const [checkingUpdate, setCheckingUpdate] = useState(false);
-  const [updateInfo, setUpdateInfo] = useState(null);
+  const [updateInfo, setUpdateInfo] = useState(() => getCachedUpdateInfo());
+  const [installId] = useState(() => getOrCreateInstallId());
+  const [reporterName, setReporterNameState] = useState(() => getReporterName());
+  const [bugText, setBugText] = useState('');
+  const [recentErrorCount] = useState(() => getRecentAppErrors().length);
   const [qrScannerOpen, setQrScannerOpen] = useState(false);
   const [tavilyKey, setTavilyKey] = useState(() => getTavilyKey());
   const [termuxUrl, setTermuxUrl] = useState(() => getRawApiBaseOverride());
@@ -2158,6 +2171,74 @@ export default function SettingsScreen({
             </a>
           </div>
         )}
+
+        <div className="class-reminder-subbox" style={{ marginTop: 12 }}>
+          <div className="flex items-center justify-between gap-8" style={{ flexWrap: 'wrap' }}>
+            <span style={{ fontSize: 13, fontWeight: 750, color: 'var(--text)' }}>
+              <Bug size={13} style={{ verticalAlign: 'middle', marginRight: 5 }} />
+              Report a Bug / Send Feedback
+            </span>
+            <span className="tag-pill" title="Anonymous device install identifier">
+              ID: {installId}
+            </span>
+          </div>
+          <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 4 }}>
+            Automatically attaches app version &amp; sanitized error diagnostics ({recentErrorCount} captured this session). Private notes &amp; API keys are never included.
+          </div>
+          <input
+            type="text"
+            className="input-field mt-8"
+            value={reporterName}
+            onChange={e => {
+              setReporterNameState(e.target.value);
+              setReporterName(e.target.value);
+            }}
+            placeholder="Your name or nickname (optional, helps track fixes)…"
+          />
+          <textarea
+            className="ai-input mt-8"
+            rows={2}
+            value={bugText}
+            onChange={e => setBugText(e.target.value)}
+            placeholder="What went wrong or what feature should be improved?"
+          />
+          <div className="flex gap-8 mt-8" style={{ flexWrap: 'wrap' }}>
+            <a
+              href={buildGitHubIssueUrl({
+                title: bugText.trim().split('\n')[0] || 'Bug report from app',
+                description: bugText.trim() || 'Encountered an issue while using Notes by Bai.',
+                screen: 'Settings · Bug Reporter',
+              })}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="btn btn-primary btn-sm"
+              style={{ textDecoration: 'none' }}
+            >
+              <Bug size={13} /> Open GitHub Issue
+            </a>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={async () => {
+                try {
+                  const res = await shareOrCopyBugReport({
+                    title: bugText.trim().split('\n')[0] || 'Bug report from app',
+                    description: bugText.trim() || 'Encountered an issue while using Notes by Bai.',
+                    screen: 'Settings · Bug Reporter',
+                  });
+                  toast(
+                    res === 'shared' ? 'Bug report shared!' : 'Bug report copied — paste in chat!',
+                    { type: 'success' }
+                  );
+                } catch (err) {
+                  toast(err.message || 'Could not share report', { type: 'error' });
+                }
+              }}
+            >
+              <Share2 size={13} /> Share / Copy Report
+            </button>
+          </div>
+        </div>
       </div>
 
       {pinModal && (

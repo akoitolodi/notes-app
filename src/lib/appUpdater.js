@@ -2,8 +2,10 @@
  * appUpdater.js — In-App GitHub Release Update Checker for Notes by Bai.
  */
 
-export const APP_VERSION = '3.4.0';
+export const APP_VERSION = '3.5.0';
 export const GITHUB_REPO = 'akoitolodi/notes-app';
+export const UPDATE_CACHE_KEY = 'aicn:lastUpdateCheck:v1';
+export const UPDATE_DISMISS_KEY = 'aicn:dismissedUpdateTag:v1';
 
 /** Compare two semantic versions (`"2.7.1"`, `"v3.0.0"`). Returns `-1`, `0`, or `1`. */
 export function compareSemver(a, b) {
@@ -67,4 +69,68 @@ export async function checkForAppUpdate({
     releaseUrl: rel?.html_url || `https://github.com/${repo}/releases`,
     publishedAt: rel?.published_at || '',
   };
+}
+
+/** Read cached release check result, re-evaluating hasUpdate against current APP_VERSION. */
+export function getCachedUpdateInfo(currentVersion = APP_VERSION) {
+  try {
+    const raw = localStorage.getItem(UPDATE_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || !parsed.latestVersion) return null;
+    return {
+      ...parsed,
+      currentVersion,
+      hasUpdate: compareSemver(parsed.latestVersion, currentVersion) > 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function dismissUpdateVersion(version) {
+  try {
+    localStorage.setItem(UPDATE_DISMISS_KEY, String(version || '').replace(/^v/i, '').trim());
+  } catch {
+    // ignore
+  }
+}
+
+export function isUpdateDismissed(version) {
+  try {
+    const clean = String(version || '').replace(/^v/i, '').trim();
+    if (!clean) return false;
+    return localStorage.getItem(UPDATE_DISMISS_KEY) === clean;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Silent cached startup update checker (defaults to checking GitHub Releases at most once every 6 hours).
+ * Never throws so offline or private-repo startup stays clean.
+ */
+export async function checkForAppUpdateAuto({
+  maxAgeMs = 6 * 3600 * 1000,
+  currentVersion = APP_VERSION,
+  repo = GITHUB_REPO,
+  token = '',
+  fetchImpl = fetch,
+} = {}) {
+  const cached = getCachedUpdateInfo(currentVersion);
+  if (cached && cached.checkedAt && Date.now() - Number(cached.checkedAt) < maxAgeMs) {
+    return cached;
+  }
+  try {
+    const res = await checkForAppUpdate({ currentVersion, repo, token, fetchImpl });
+    const stamped = { ...res, checkedAt: Date.now() };
+    try {
+      localStorage.setItem(UPDATE_CACHE_KEY, JSON.stringify(stamped));
+    } catch {
+      // non-fatal
+    }
+    return stamped;
+  } catch {
+    return cached;
+  }
 }

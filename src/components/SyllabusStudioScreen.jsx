@@ -624,7 +624,7 @@ export default function SyllabusStudioScreen({
                 topic={activeTopic}
                 verifiedSources={topicCache?.sources || []}
                 cachedLabSpec={topicCache?.labSpec || null}
-                cachedWidgetHtml={topicCache?.widgetHtml || ''}
+                cachedStudioSpec={topicCache?.studioSpec || null}
                 onCacheUpdate={updateCacheRecord}
                 onPracticed={async summaryText => {
                   const nextState =

@@ -1264,6 +1264,150 @@ Rules: Keep it 100% self-contained inline <style>+<script>, include a real live-
   return injectWidgetBridge(html, isDark ? 'dark' : 'light');
 }
 
+/** Normalize structured Tier 3 Interactive Topic Studio JSON so trace/match/debug never crash. */
+export function normalizeInteractiveStudioSpec(raw, topic = {}) {
+  const d = raw && typeof raw === 'object' ? raw : {};
+  const flowSteps = Array.isArray(d.flowSteps)
+    ? d.flowSteps
+        .filter(s => s && (s.label || s.title))
+        .slice(0, 7)
+        .map((s, idx) => ({
+          id: String(s.id || `s${idx + 1}`),
+          label: String(s.label || s.title).trim(),
+          badge: String(s.badge || `Step ${idx + 1}`).trim(),
+          role: String(s.role || s.description || '').trim(),
+          example: String(s.example || '').trim(),
+          failureEffect: String(s.failureEffect || '').trim(),
+        }))
+    : [];
+
+  const rawPairs = Array.isArray(d.matchActivity?.pairs) ? d.matchActivity.pairs : [];
+  const pairs = rawPairs
+    .filter(p => p && p.left && p.right)
+    .slice(0, 6)
+    .map(p => ({
+      left: String(p.left).trim(),
+      right: String(p.right).trim(),
+    }));
+
+  const scenarios = Array.isArray(d.scenarios)
+    ? d.scenarios
+        .filter(sc => sc && sc.situation && Array.isArray(sc.options) && sc.options.length >= 2)
+        .slice(0, 3)
+        .map(sc => ({
+          situation: String(sc.situation).trim(),
+          symptomBadge: String(sc.symptomBadge || 'Diagnose').trim(),
+          hint: String(sc.hint || '').trim(),
+          options: sc.options
+            .filter(o => o && o.label)
+            .slice(0, 4)
+            .map(o => ({
+              label: String(o.label).trim(),
+              correct: Boolean(o.correct),
+              feedback: String(o.feedback || '').trim(),
+            })),
+        }))
+    : [];
+
+  return {
+    title: String(d.title || `${topic.title || 'Topic'} Interactive Studio`).trim(),
+    summary: String(d.summary || topic.practicalGoal || '').trim(),
+    flowTitle: String(d.flowTitle || `${topic.title || 'Concept'} Interactive Flow`).trim(),
+    flowSteps,
+    matchActivity: {
+      prompt: String(
+        d.matchActivity?.prompt || `Pair each key part of ${topic.title || 'this topic'} accurately.`
+      ).trim(),
+      pairs,
+    },
+    scenarios,
+  };
+}
+
+/** Generate a structured Native Interactive Topic Studio (Trace Flow + Match Lab + Troubleshoot). */
+export async function generateInteractiveTopicStudio({
+  syllabus = {},
+  topic = {},
+  verifiedSources = [],
+  userPrompt = '',
+  signal = null,
+} = {}) {
+  const sys = `You design a high-utility Interactive Topic Lab for "${topic.title}" (${syllabus.name || 'Course'}).
+Instead of raw HTML, output STRICT JSON defining 3 genuinely useful interactive learning activities directly tied to the topic's written subtopics and practical goal:
+1. "flowSteps" (4-6 sequential stages/components students tap to inspect + simulate failure)
+2. "matchActivity" (4-5 hands-on pairing items directly testing practical skills, e.g., wire pinouts, protocols/ports, formulas/uses, concepts/mechanisms)
+3. "scenarios" (2 realistic troubleshooting/applied cases with 3 choices each, exact 1 "correct": true, concise diagnostic feedback & hint)
+
+OUTPUT ONLY VALID JSON:
+{
+  "title": "Short Interactive Lab Title",
+  "summary": "1-sentence goal for the student",
+  "flowTitle": "e.g., Packet Encapsulation / Process Stages",
+  "flowSteps": [
+    {
+      "id": "s1",
+      "label": "Stage Name",
+      "badge": "Layer / Step 1",
+      "role": "Clear 1-2 sentence explanation of what happens here",
+      "example": "Concrete real-world example for this topic",
+      "failureEffect": "What concretely breaks if this stage fails or is misconfigured"
+    }
+  ],
+  "matchActivity": {
+    "prompt": "Hands-on pairing task tied to Practical Goal",
+    "pairs": [
+      { "left": "Left item", "right": "Exact matching counterpart" }
+    ]
+  },
+  "scenarios": [
+    {
+      "situation": "Realistic scenario with concrete symptoms",
+      "symptomBadge": "e.g., Link LED Off",
+      "hint": "Helpful diagnostic clue",
+      "options": [
+        { "label": "Wrong action/diagnosis", "correct": false, "feedback": "Why this doesn't solve it" },
+        { "label": "Correct fix/diagnosis", "correct": true, "feedback": "Why this works accurately" }
+      ]
+    }
+  ]
+}`;
+
+  const srcSnippet = verifiedSources
+    .slice(0, 2)
+    .map(s => `${s.title}: ${String(s.content || '').slice(0, 280)}`)
+    .join('\n');
+
+  const raw = await aiText({
+    system: sys,
+    user: [
+      `Course: ${syllabus.code ? `${syllabus.code} — ` : ''}${syllabus.name || ''}`,
+      `Topic: ${topic.title}`,
+      topic.subtopics?.length ? `Written Subtopics:\n- ${topic.subtopics.join('\n- ')}` : '',
+      topic.keyTerms?.length ? `Key Terms: ${topic.keyTerms.join(', ')}` : '',
+      `Practical Goal: ${topic.practicalGoal || ''}`,
+      srcSnippet ? `Reference:\n${srcSnippet}` : '',
+      userPrompt ? `Student Custom Focus: ${userPrompt}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n\n'),
+    maxTokens: 2800,
+    timeoutMs: 180000,
+    task: 'syllabus',
+    signal,
+  });
+
+  const parsed = parseJsonObject(raw);
+  const spec = normalizeInteractiveStudioSpec(parsed, topic);
+  if (
+    spec.flowSteps.length === 0 &&
+    spec.matchActivity.pairs.length === 0 &&
+    spec.scenarios.length === 0
+  ) {
+    throw new Error('Could not build interactive topic studio. Tap Rebuild to retry.');
+  }
+  return spec;
+}
+
 /** Generate Mastery Gate (3 applied scenario questions tied to practical work + 1 Feynman prompt). */
 export async function generateMasteryGate({
   syllabus,
