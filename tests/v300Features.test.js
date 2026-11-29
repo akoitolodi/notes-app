@@ -18,6 +18,10 @@ import {
   scanLocalCoursesForSyllabus,
   condenseSyllabusText,
   parseSyllabusOutlineOffline,
+  normalizeSyllabusData,
+  selectSimulatorArchetype,
+  validateInteractiveWidgetHtml,
+  injectWidgetBridge,
 } from '../src/lib/syllabusEngine';
 import {
   inferFeynmanTopicTitle,
@@ -334,21 +338,21 @@ describe('v3.0.0 — 5. GitHub Gist Cloud Backup, Vault Exclusion & In-App Updat
   });
 
   it('compareSemver & checkForAppUpdate detect newer GitHub release APK accurately', async () => {
-    expect(APP_VERSION).toBe('3.2.0');
-    expect(compareSemver('3.2.0', '3.1.0')).toBe(1);
-    expect(compareSemver('3.1.0', '3.2.0')).toBe(-1);
-    expect(compareSemver('v3.2.0', '3.2.0')).toBe(0);
+    expect(APP_VERSION).toBe('3.3.0');
+    expect(compareSemver('3.3.0', '3.2.0')).toBe(1);
+    expect(compareSemver('3.2.0', '3.3.0')).toBe(-1);
+    expect(compareSemver('v3.3.0', '3.3.0')).toBe(0);
 
     const upd = await checkForAppUpdate({
-      currentVersion: '3.1.0',
+      currentVersion: '3.2.0',
       fetchImpl: async () => ({
         ok: true,
         json: async () => ({
-          tag_name: 'v3.2.0',
-          name: 'Notes by Bai v3.2.0',
-          body: 'Heavy Syllabus, Live Teach AI & Smart Mnemonics',
-          html_url: 'https://github.com/akoitolodi/notes-app/releases/tag/v3.2.0',
-          assets: [{ name: 'Notes-by-Bai-v3.2.0.apk', browser_download_url: 'https://example.com/app.apk' }],
+          tag_name: 'v3.3.0',
+          name: 'Notes by Bai v3.3.0',
+          body: 'Topic-First Syllabus & Anti-Slop Tier 3 Simulators',
+          html_url: 'https://github.com/akoitolodi/notes-app/releases/tag/v3.3.0',
+          assets: [{ name: 'Notes-by-Bai.apk', browser_download_url: 'https://example.com/app.apk' }],
         }),
       }),
     });
@@ -536,5 +540,91 @@ describe('v3.0.0 — 6. Native Android Home Screen Widget & Liquid Glass Scrim',
     const css = fs.readFileSync(path.join(root, 'src/styles.css'), 'utf8');
     expect(css).toContain('cal-cell-rich');
     expect(css).toContain('cal-month-timeline');
+  });
+});
+
+describe('v3.3.0 — Topic-First Syllabus & Anti-Slop Tier 3 Simulator', () => {
+  it('condenseSyllabusText strips Grading System, Policies, and References while keeping Course Outline & subtopics', () => {
+    const longHeader = 'NET 101A Networking 1\n'.repeat(80);
+    const sylText = [
+      longHeader,
+      'Grading System',
+      'Attendance: 10%, Quizzes: 30%, Midterm: 30%, Finals: 30%',
+      'Classroom Policies',
+      'No late submissions allowed without medical excuse.',
+      'Course Outline',
+      'Week 1: OSI Model & TCP/IP Suite',
+      '- Physical vs Data Link encapsulation',
+      '- TCP 3-way handshake and ports',
+      'References',
+      'Tanenbaum Computer Networks 5th Edition',
+    ].join('\n');
+
+    const condensed = condenseSyllabusText(sylText, 1200);
+    expect(condensed).toContain('OSI Model & TCP/IP Suite');
+    expect(condensed).toContain('TCP 3-way handshake');
+    expect(condensed).not.toContain('Attendance: 10%');
+    expect(condensed).not.toContain('No late submissions allowed');
+    expect(condensed).not.toContain('Tanenbaum Computer Networks');
+  });
+
+  it('normalizeSyllabusData and parseSyllabusOutlineOffline preserve written subtopics & keyTerms', () => {
+    const sample = [
+      'CS 201 Data Structures',
+      'Week 1: Linked Lists & Pointers',
+      '- Singly vs Doubly Linked Lists',
+      '- Head/tail pointer traversal',
+      'Week 2: Stacks & Queues',
+      '- LIFO push and pop mechanics',
+      '- Circular buffer queue',
+    ].join('\n');
+
+    const parsed = parseSyllabusOutlineOffline(sample, 'CS 201');
+    expect(parsed.topics.length).toBe(2);
+    expect(parsed.topics[0].subtopics).toContain('Singly vs Doubly Linked Lists');
+    expect(parsed.topics[1].subtopics).toContain('LIFO push and pop mechanics');
+
+    const norm = normalizeSyllabusData({
+      code: 'NET 101A',
+      name: 'Networking 1',
+      topics: [
+        {
+          title: 'IPv4 Subnetting',
+          subtopics: ['CIDR notation', 'Subnet mask binary AND', 'Host range calculation'],
+          keyTerms: ['CIDR', 'Broadcast address', 'VLSM'],
+          labType: 'native-net',
+        },
+      ],
+    });
+    expect(norm.topics[0].subtopics).toHaveLength(3);
+    expect(norm.topics[0].keyTerms).toContain('VLSM');
+    expect(norm.topics[0].domainKeywords).toContain('cidr');
+  });
+
+  it('selectSimulatorArchetype picks domain-appropriate blueprints across subjects', () => {
+    expect(selectSimulatorArchetype({ domain: 'networking' }, { title: 'IPv4 Subnetting & CIDR', labType: 'native-net' }).id).toBe('network-lab');
+    expect(selectSimulatorArchetype({ domain: 'computer-science' }, { title: 'Binary Search Tree Traversal', labType: 'native-algo' }).id).toBe('algo-code-lab');
+    expect(selectSimulatorArchetype({ domain: 'physics' }, { title: "Ohm's Law & Series Circuits", labType: 'formula-calc' }).id).toBe('math-physics-lab');
+    expect(selectSimulatorArchetype({ domain: 'discrete-math' }, { title: 'Boolean Truth Tables & Gates', labType: 'native-logic' }).id).toBe('logic-circuit-lab');
+    expect(selectSimulatorArchetype({ domain: 'humanities' }, { title: 'Renaissance Perspective in Art', labType: 'case-simulator' }).id).toBe('concept-workbench');
+  });
+
+  it('validateInteractiveWidgetHtml rejects slop/external scripts/alerts and accepts self-contained SVG/Canvas labs', () => {
+    expect(validateInteractiveWidgetHtml('<div>Coming soon</div>').ok).toBe(false);
+
+    const externalBad = `<!DOCTYPE html><html><head><style>body{color:#fff}</style><script src="https://cdn.jsdelivr.net/npm/foo.js"></script></head><body><svg></svg><button onclick="alert('hi')">Run</button><script>document.querySelector('button').addEventListener('click',()=>{});${'/*x*/'.repeat(300)}</script></body></html>`;
+    const badRes = validateInteractiveWidgetHtml(externalBad);
+    expect(badRes.ok).toBe(false);
+    expect(badRes.issues.some(i => i.includes('CDN'))).toBe(true);
+    expect(badRes.issues.some(i => i.includes('alert'))).toBe(true);
+
+    const solidWidget = `<!DOCTYPE html><html><head><style>body{background:#0b1120;color:#e2e8f0;padding:12px;font-family:system-ui;} .card{padding:12px;border-radius:12px;}</style></head><body><div class="card"><svg viewBox="0 0 300 120" id="stage"><circle cx="50" cy="60" r="20"/></svg><input type="range" id="rng" min="1" max="10" value="5"/><button id="chk">Check Answer</button><div id="out"></div></div><script>(function(){const rng=document.getElementById('rng');const btn=document.getElementById('chk');const out=document.getElementById('out');function render(){out.textContent='Prefix /'+(16+Number(rng.value));}rng.addEventListener('input',render);btn.addEventListener('click',render);render();${'/* padding comment to represent realistic simulator logic */'.repeat(28)}})();</script></body></html>`;
+    const okRes = validateInteractiveWidgetHtml(solidWidget);
+    expect(okRes.ok).toBe(true);
+
+    const bridged = injectWidgetBridge(solidWidget, 'dark');
+    expect(bridged).toContain("dataset.theme='dark'");
+    expect(bridged).toContain('bai-widget-height');
+    expect(bridged).toContain('overflow-x:hidden');
   });
 });

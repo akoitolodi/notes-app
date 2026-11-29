@@ -290,11 +290,35 @@ export function normalizeSyllabusData(rawParsed, fallbackTitle = 'Course Syllabu
                 ? 'native-quant'
                 : 'formula-calc';
 
+      const subtopics = Array.isArray(t.subtopics || t.subTopics || t.keySubtopics)
+        ? (t.subtopics || t.subTopics || t.keySubtopics)
+            .map(s => String(s || '').trim())
+            .filter(Boolean)
+            .slice(0, 8)
+        : [];
+      const keyTerms = Array.isArray(t.keyTerms || t.concepts)
+        ? (t.keyTerms || t.concepts)
+            .map(s => String(s || '').trim())
+            .filter(Boolean)
+            .slice(0, 8)
+        : [];
+      const rawDomainKeywords = Array.isArray(t.domainKeywords)
+        ? t.domainKeywords.map(k => String(k).toLowerCase().trim()).filter(Boolean)
+        : [];
+      const mergedKeywords = Array.from(
+        new Set([
+          ...rawDomainKeywords,
+          ...(rawDomainKeywords.length < 3 ? keyTerms.map(k => k.toLowerCase()) : []),
+        ])
+      ).slice(0, 10);
+
       return {
         slug,
         week: Number.isFinite(Number(t.week)) ? Math.max(1, Number(t.week)) : idx + 1,
         module: String(t.module || `Module ${Math.floor(idx / 2) + 1}`).trim(),
         title,
+        subtopics,
+        keyTerms,
         learningObjectives: Array.isArray(t.learningObjectives)
           ? t.learningObjectives.map(String).filter(Boolean).slice(0, 5)
           : [],
@@ -308,9 +332,7 @@ export function normalizeSyllabusData(rawParsed, fallbackTitle = 'Course Syllabu
           Array.isArray(t.searchQueries) && t.searchQueries.length > 0
             ? t.searchQueries.map(String).filter(Boolean).slice(0, 3)
             : [`${name} ${title}`, title],
-        domainKeywords: Array.isArray(t.domainKeywords)
-          ? t.domainKeywords.map(k => String(k).toLowerCase().trim()).filter(Boolean).slice(0, 10)
-          : [],
+        domainKeywords: mergedKeywords,
         labType,
         labLanguage: String(t.labLanguage || 'javascript').toLowerCase().trim(),
         starterTask: String(t.starterTask || '').trim(),
@@ -351,15 +373,15 @@ function tryParseSyllabusJson(raw) {
 }
 
 const BOILERPLATE_SECTION_RE =
-  /^(?:#{1,4}\s*)?(?:university|college|school)?\s*(?:vision|mission|core\s+values|institutional\s+learning\s+outcomes|program\s+educational\s+objectives|graduate\s+attributes|classroom\s+polic(?:y|ies)|attendance\s+polic(?:y|ies)|netiquette|references?|bibliography|suggested\s+readings?)\b/i;
+  /^(?:#{1,4}\s*)?(?:university|college|school|department|course)?\s*(?:vision|mission|core\s+values|institutional\s+learning\s+outcomes|program\s+educational\s+objectives|graduate\s+attributes|grading\s+(?:system|criteria|breakdown|scale)|computation\s+of\s+grades|course\s+requirements?|class\s+schedule|consultation\s+hours|instructor\s+information|faculty\s+information|classroom\s+polic(?:y|ies)|class\s+polic(?:y|ies)|attendance\s+polic(?:y|ies)|late\s+submission|drop\s+polic(?:y|ies)|netiquette|academic\s+integrity|plagiarism|references?|bibliography|textbooks?|suggested\s+readings?)\b/i;
 const HIGH_VALUE_SECTION_RE =
-  /(?:course\s+outline|course\s+content|weekly\s+(?:plan|schedule|topics)|learning\s+plan|schedule\s+of\s+topics|instructional\s+plan|grading\s+(?:system|criteria|breakdown)|course\s+requirements?|prelim|midterm|finals?|^(?:#{1,4}\s*)?(?:week|wk|module|unit|lesson|chapter)\s*\d+)/i;
+  /(?:course\s+outline|course\s+content|course\s+description|course\s+learning\s+outcomes|weekly\s+(?:plan|schedule|topics)|learning\s+plan|schedule\s+of\s+topics|instructional\s+plan|topics|prelim|midterm|finals?|^(?:#{1,4}\s*)?(?:week|wk|module|unit|lesson|chapter|topic)\s*\d+)/i;
 
 /**
  * Smartly condense heavy OBE university syllabi to fit free-tier context windows while
- * preserving Course Info, Grading Breakdown, and the entire Weekly Course Outline.
+ * stripping grading/policies/dates/references and preserving 100% of written topics & subtopics.
  */
-export function condenseSyllabusText(rawText, maxChars = 14000) {
+export function condenseSyllabusText(rawText, maxChars = 15000) {
   const clean = String(rawText || '').replace(/\r\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
   if (clean.length <= maxChars) return clean;
 
@@ -367,7 +389,7 @@ export function condenseSyllabusText(rawText, maxChars = 14000) {
   const headParts = [];
   let headLen = 0;
   let splitIdx = 0;
-  for (let i = 0; i < lines.length && headLen < 1800; i++) {
+  for (let i = 0; i < lines.length && headLen < 1200; i++) {
     headParts.push(lines[i]);
     headLen += lines[i].length + 1;
     splitIdx = i + 1;
@@ -399,15 +421,15 @@ export function condenseSyllabusText(rawText, maxChars = 14000) {
 
   // Still longer than budget: prioritize outline/weekly lines from the first high-value marker onward
   const outlineIdx = condensed.search(HIGH_VALUE_SECTION_RE);
-  if (outlineIdx > 1200) {
-    const header = condensed.slice(0, 1800);
+  if (outlineIdx > 900) {
+    const header = condensed.slice(0, 1200);
     const bodyBudget = Math.max(2000, maxChars - header.length - 32);
     return `${header}\n\n[...Course Outline...]\n${condensed.slice(outlineIdx, outlineIdx + bodyBudget)}`;
   }
   return condensed.slice(0, maxChars);
 }
 
-/** Deterministic offline parser for Week/Module/Unit outlines when AI output is truncated or offline. */
+/** Deterministic offline parser for Week/Module/Unit outlines + written subtopics. */
 export function parseSyllabusOutlineOffline(rawText, fallbackTitle = 'Course Syllabus') {
   const clean = String(rawText || '').replace(/\r\n/g, '\n');
   const lines = clean.split('\n').map(l => l.trim()).filter(Boolean);
@@ -429,16 +451,19 @@ export function parseSyllabusOutlineOffline(rawText, fallbackTitle = 'Course Syl
   const topicMap = new Map();
   const weekRe = /^(?:[-*•]\s*)?(?:week|wk)\s*(\d{1,2})(?:\s*[-–]\s*(\d{1,2}))?\s*[:\-–|.\s]+(.+)$/i;
   const modRe = /^(?:#{1,4}\s*|[-*•]\s*)?(?:module|unit|lesson|chapter|topic)\s*(\d{1,2})\s*[:\-–|.\s]+(.+)$/i;
+  const subBulletRe = /^(?:[-*•]|\d{1,2}\.\d{1,2}|[a-z]\))\s+(.+)$/i;
   const gradingWeights = [];
   const gradeRe = /\b(prelims?|midterms?|finals?|quizzes?|assignments?|projects?|recitation|laboratory|lab|attendance|class\s+standing)\s*[:\-–\s]+(\d{1,3})\s*%/i;
 
   let curModule = 'Module 1';
   let seqWeek = 1;
+  let lastTopic = null;
   for (const line of lines) {
     const gm = gradeRe.exec(line);
     if (gm && gradingWeights.length < 8) {
       const weight = Math.min(100, Number(gm[2]) || 0);
       if (weight > 0) gradingWeights.push({ label: gm[1].trim(), weight });
+      continue;
     }
 
     const mm = modRe.exec(line);
@@ -449,11 +474,16 @@ export function parseSyllabusOutlineOffline(rawText, fallbackTitle = 'Course Syl
         curModule = `Module ${mNum}`;
         const key = title.toLowerCase().slice(0, 48);
         if (!topicMap.has(key)) {
-          topicMap.set(key, {
+          const entry = {
             week: seqWeek++,
             module: curModule,
             title: title.slice(0, 96),
-          });
+            subtopics: [],
+          };
+          topicMap.set(key, entry);
+          lastTopic = entry;
+        } else {
+          lastTopic = topicMap.get(key);
         }
       }
       continue;
@@ -466,13 +496,32 @@ export function parseSyllabusOutlineOffline(rawText, fallbackTitle = 'Course Syl
       if (title.length >= 3 && !/topics?|activities|outcomes|assessment/i.test(title.toLowerCase())) {
         const key = `${wNum}:${title.toLowerCase().slice(0, 40)}`;
         if (!topicMap.has(key)) {
-          topicMap.set(key, {
+          const entry = {
             week: wNum,
             module: curModule,
             title: title.slice(0, 96),
-          });
+            subtopics: [],
+          };
+          topicMap.set(key, entry);
+          lastTopic = entry;
+        } else {
+          lastTopic = topicMap.get(key);
         }
         seqWeek = Math.max(seqWeek, wNum + 1);
+      }
+      continue;
+    }
+
+    const sm = subBulletRe.exec(line);
+    if (sm && lastTopic && lastTopic.subtopics.length < 6) {
+      const sub = sm[1].replace(/\*\*/g, '').replace(/\|.*$/, '').trim();
+      if (
+        sub.length >= 4 &&
+        sub.length <= 90 &&
+        !BOILERPLATE_SECTION_RE.test(sub) &&
+        !lastTopic.subtopics.includes(sub)
+      ) {
+        lastTopic.subtopics.push(sub);
       }
     }
   }
@@ -488,7 +537,7 @@ export function parseSyllabusOutlineOffline(rawText, fallbackTitle = 'Course Syl
   );
 }
 
-/** Deep AI Syllabus Analysis with multi-pass resilience for heavy university syllabi (task: 'syllabus'). */
+/** Deep AI Syllabus Analysis with topic-first extraction and multi-pass resilience (task: 'syllabus'). */
 export async function analyzeSyllabusWithAI({
   rawText,
   courseHint = '',
@@ -497,33 +546,33 @@ export async function analyzeSyllabusWithAI({
 } = {}) {
   const clean = String(rawText || '').trim();
   if (!clean) throw new Error('Syllabus text is empty.');
-  const condensed = condenseSyllabusText(clean, 14000);
-  onStatus?.('Analyzing full semester syllabus structure…');
+  const condensed = condenseSyllabusText(clean, 15000);
+  onStatus?.('Extracting written topics, subtopics & practical labs…');
 
-  const sys = `You are an expert academic curriculum architect. Read the ENTIRE course syllabus and extract a complete, accurate semester roadmap.
+  const sys = `You are an expert academic curriculum architect. Read the ENTIRE course syllabus and build a capability-driven, topic-first semester learning roadmap.
 Rules:
-1. Extract EVERY module/week topic in chronological order (do not skip later weeks!).
-2. For each topic, provide concrete "learningObjectives", a hands-on "practicalGoal" (how a student actually applies/builds/calculates this topic), "prerequisites", and 2 domain-qualified "searchQueries" (include field context so homonyms like "Tree" -> "Tree data structure computer science" never return botany!).
-3. Assign the best "labType" from: "native-code" | "native-math" | "native-logic" | "native-net" | "native-quant" | "native-algo" | "formula-calc" | "case-simulator".
+1. IGNORE dates, calendar schedules, class times, rooms, grading weights, attendance rules, and instructor info. Devote 100% of your output to the written topics, subtopics, technical concepts, and hands-on skills.
+2. Extract EVERY module/week topic in chronological order (do not skip later weeks!).
+3. For each topic, list its exact written "subtopics" (3-6 concrete subtopics/skills from the syllabus), key technical concepts/formulas in "keyTerms" (3-6 items), concrete "learningObjectives", a specific hands-on "practicalGoal" (how a student builds/calculates/analyzes/applies this topic), and 2 domain-qualified "searchQueries" (include field context so homonyms like "Tree" -> "Tree data structure computer science" never return botany!).
+4. Assign the best "labType" from: "native-code" | "native-math" | "native-logic" | "native-net" | "native-quant" | "native-algo" | "formula-calc" | "case-simulator".
    - Use "formula-calc" for quantitative/math/physics/chem/finance/accounting/econ formulas.
-   - Use "case-simulator" for business, law, ethics, biology, history, systems design, or qualitative applied tasks.
-4. Extract "gradingWeights" (percentages) and key "assessments" (Midterm, Final, major exams/projects with week number & dateHint YYYY-MM-DD if stated).
+   - Use "case-simulator" for business, law, ethics, biology, history, art, systems design, or qualitative applied tasks.
 
 OUTPUT ONLY VALID JSON:
 {
   "code": "CS 201",
   "name": "Course Title",
   "domain": "computer-science",
-  "overview": "2-sentence course summary",
+  "overview": "2-sentence course capability summary",
   "units": 3,
-  "gradingWeights": [{"label": "Midterm Exam", "weight": 30}],
-  "assessments": [{"title": "Midterm Exam", "type": "exam", "week": 9, "dateHint": "2026-10-15"}],
   "topics": [
     {
       "slug": "topic-slug",
       "week": 1,
       "module": "Module 1",
       "title": "Topic Title",
+      "subtopics": ["Subtopic 1", "Subtopic 2", "Subtopic 3"],
+      "keyTerms": ["Concept/Formula 1", "Concept 2"],
       "learningObjectives": ["..."],
       "practicalGoal": "Concrete hands-on exercise goal",
       "prerequisites": [],
@@ -544,7 +593,7 @@ OUTPUT ONLY VALID JSON:
     const raw = await aiText({
       system: sys,
       user: userBody,
-      maxTokens: 5000,
+      maxTokens: 5600,
       timeoutMs: 240000,
       task: 'syllabus',
       signal,
@@ -555,24 +604,30 @@ OUTPUT ONLY VALID JSON:
     firstErr = err;
   }
 
-  // Pass 2: Compact Schema retry if heavy syllabus timed out / truncated / failed
+  // Pass 2: Compact topic-only Schema retry if heavy syllabus timed out / truncated / failed
   if (!parsed || !Array.isArray(parsed.topics) || parsed.topics.length === 0) {
-    onStatus?.('Heavy syllabus detected — retrying compact topic extraction…');
+    onStatus?.('Heavy syllabus detected — retrying compact topic & subtopic extraction…');
     try {
-      const compactSys = `Extract ONLY valid JSON for this course syllabus (no markdown fences). Keep descriptions short so every week/module fits:
+      const compactSys = `Extract ONLY valid JSON for this course syllabus (no markdown fences). Ignore dates and grading weights — spend all tokens on topics, written subtopics, and hands-on practical goals:
 {
   "code": "CS 201",
   "name": "Course Title",
   "domain": "computer-science",
-  "overview": "Short summary",
-  "gradingWeights": [{"label": "Midterm", "weight": 30}],
-  "assessments": [{"title": "Midterm Exam", "type": "exam", "week": 9}],
-  "topics": [{"week": 1, "module": "Module 1", "title": "Topic Title", "practicalGoal": "Short practice task"}]
+  "overview": "Short capability summary",
+  "topics": [
+    {
+      "week": 1,
+      "module": "Module 1",
+      "title": "Topic Title",
+      "subtopics": ["Subtopic A", "Subtopic B"],
+      "practicalGoal": "Short practice task"
+    }
+  ]
 }`;
       const rawCompact = await aiText({
         system: compactSys,
-        user: `${courseHint ? `Course Hint: ${courseHint}\n\n` : ''}CONDENSED SYLLABUS:\n${condensed.slice(0, 9500)}`,
-        maxTokens: 3200,
+        user: `${courseHint ? `Course Hint: ${courseHint}\n\n` : ''}CONDENSED SYLLABUS:\n${condensed.slice(0, 11000)}`,
+        maxTokens: 3600,
         timeoutMs: 180000,
         task: 'fast',
         signal,
@@ -796,6 +851,8 @@ Cite verified sources inline as [1], [2] when used.`;
 
   const user = [
     `Topic: ${topic.title}`,
+    topic.subtopics?.length ? `Subtopics Covered:\n- ${topic.subtopics.join('\n- ')}` : '',
+    topic.keyTerms?.length ? `Key Terms / Formulas: ${topic.keyTerms.join(', ')}` : '',
     topic.learningObjectives?.length
       ? `Learning Objectives:\n- ${topic.learningObjectives.join('\n- ')}`
       : '',
@@ -874,7 +931,16 @@ Return STRICT JSON ONLY:
   const srcHint = verifiedSources.slice(0, 2).map(s => `${s.title}: ${s.content}`).join('\n');
   const raw = await aiText({
     system: sys,
-    user: `Topic: ${topic.title}\nPractical Goal: ${topic.practicalGoal || ''}\nStarter Hint: ${topic.starterTask || ''}\n${srcHint ? `Reference:\n${srcHint.slice(0, 1200)}` : ''}`,
+    user: [
+      `Topic: ${topic.title}`,
+      topic.subtopics?.length ? `Subtopics: ${topic.subtopics.join('; ')}` : '',
+      topic.keyTerms?.length ? `Key Terms: ${topic.keyTerms.join(', ')}` : '',
+      `Practical Goal: ${topic.practicalGoal || ''}`,
+      topic.starterTask ? `Starter Hint: ${topic.starterTask}` : '',
+      srcHint ? `Reference:\n${srcHint.slice(0, 1200)}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n'),
     maxTokens: 1800,
     timeoutMs: 180000,
     task: isCode ? 'code' : 'syllabus',
@@ -929,30 +995,269 @@ OUTPUT ONLY valid JSON:
   };
 }
 
-/** Tier 3 On-Demand Builder: self-contained sandboxed interactive HTML/CSS/JS simulator. */
-export async function buildCustomInteractiveToolHtml({ syllabus, topic, signal = null } = {}) {
-  const sys = `Build a self-contained, mobile-friendly interactive educational simulator/tool in a SINGLE HTML document for "${topic.title}" (${syllabus.name}).
-STRICT RULES:
-1. NO external scripts, CDNs, fonts, images, or fetch calls — 100% self-contained inline <style> and <script>.
-2. Clean dark-friendly & readable styling (system-ui font, rounded cards, interactive sliders/buttons/visual SVG or canvas, live calculated readout, and a small "Try Challenge" button).
-3. Fits cleanly in a 350px-wide mobile viewport without horizontal overflow.
-4. Output ONLY raw HTML starting with <!DOCTYPE html> (no markdown fences or commentary).`;
+/** Pick the best Tier 3 interactive simulator archetype for a topic & course domain. */
+export function selectSimulatorArchetype(syllabus = {}, topic = {}) {
+  const labType = String(topic?.labType || '').toLowerCase();
+  const hay = `${syllabus?.domain || ''} ${syllabus?.name || ''} ${topic?.title || ''} ${(topic?.subtopics || []).join(' ')}`;
+
+  if (
+    labType === 'native-net' ||
+    /\b(?:subnet|cidr|ipv4|ipv6|network|tcp|udp|ip|osi|vlan|routing|router|switch|firewall|dns|dhcp|http|packet|ethernet|nat|arp)\b/i.test(
+      hay
+    )
+  ) {
+    return {
+      id: 'network-lab',
+      label: 'Interactive Packet & Network Lab',
+      visualSpec:
+        'Draw an interactive inline <svg> topology, OSI/TCP-IP stack, or live binary/CIDR bitfield diagram where clicking nodes/layers/bits inspects headers and animates packet traversal.',
+      interactionsSpec:
+        'Provide 3 realistic network presets, clickable topology nodes or prefix/mask sliders, live subnet/header/hop breakdown readout, and packet step animation.',
+      challengeSpec:
+        'Include an interactive Challenge mode (e.g., match a target host count/CIDR mask, spot the blocked rule, or trace the next hop) with instant verification & score pill.',
+    };
+  }
+
+  if (
+    labType === 'native-logic' ||
+    /\b(?:boolean|truth\s+table|logic\s+gate|karnaugh|k-map|venn|set\s+theory|propositional|predicate|digital\s+logic|flip-flop)\b/i.test(
+      hay
+    )
+  ) {
+    return {
+      id: 'logic-circuit-lab',
+      label: 'Interactive Logic & Signal Workbench',
+      visualSpec:
+        'Draw an interactive inline <svg> circuit gate/Venn/truth-table diagram with live high/low signal path coloring as inputs toggle.',
+      interactionsSpec:
+        'Provide clickable input switches, gate/expression selector presets, live evaluated truth-table row highlighting, and step-by-step boolean simplification readout.',
+      challengeSpec:
+        'Include an interactive Challenge mode asking the learner to toggle switches to satisfy a target output expression with instant verification & streak tracking.',
+    };
+  }
+
+  if (
+    labType === 'native-code' ||
+    labType === 'native-algo' ||
+    /\b(?:algorithm|data\s+structure|sort|search|tree|bst|avl|graph|bfs|dfs|dijkstra|stack|queue|linked\s+list|hash|recursion|pointer|sql|query|automata|regex|compiler|state\s+machine)\b/i.test(
+      hay
+    )
+  ) {
+    return {
+      id: 'algo-code-lab',
+      label: 'Interactive Algorithm & State Stepper',
+      visualSpec:
+        'Render a live inline <svg> or <canvas> data-structure / state-machine / execution diagram that updates visually on every step with highlighted active pointers/nodes.',
+      interactionsSpec:
+        'Include 3 preset inputs/datasets, custom value add/input controls, Step Back / Step Forward / Play-Pause / Reset buttons, speed toggle, and live pseudocode line highlighting + state table.',
+      challengeSpec:
+        'Include an interactive Challenge mode ("Predict Next State / Output at Step N") with multiple-choice or value verification and explanation.',
+    };
+  }
+
+  if (
+    labType === 'native-math' ||
+    labType === 'native-quant' ||
+    labType === 'formula-calc' ||
+    /\b(?:calc|calculus|algebra|matrix|matrices|vector|math|physics|kinematics|force|wave|optics|circuit|ohm|thermo|chem|stoich|finance|econ|supply|demand|stat|probability|regression|linear\s+programming|queueing|eoq)\b/i.test(
+      hay
+    )
+  ) {
+    return {
+      id: 'math-physics-lab',
+      label: 'Interactive Visual Model & Plotter',
+      visualSpec:
+        'Render a live scaled <canvas> or <svg> graph/vector/diagram with labeled axes, gridlines, and dynamic curve/force/distribution updates on every slider drag.',
+      interactionsSpec:
+        'Include 3 real-world scenario presets, smooth tactile sliders with numeric badges, a live Formula Substitution box showing plugged-in values, and multi-metric readout.',
+      challengeSpec:
+        'Include an interactive Target Challenge ("Tune parameters so output reaches X") with live tolerance check and celebratory inline feedback.',
+    };
+  }
+
+  return {
+    id: 'concept-workbench',
+    label: 'Interactive Concept & System Explorer',
+    visualSpec:
+      'Draw a rich interactive inline <svg> system/process/timeline/architecture map with distinct clickable components, active state highlights, and animated flow/connections.',
+    interactionsSpec:
+      'Provide 3 scenario presets, clickable visual regions/stages, a Compare / Cause-and-Effect toggle, and a live inspector card explaining the selected component & tradeoff.',
+    challengeSpec:
+      'Include a 3-scenario interactive Challenge ("Diagnose / Match the right component or outcome") with immediate feedback, hint toggle, and score counter.',
+  };
+}
+
+/** Validate Tier 3 HTML output to reject thin slop, broken syntax, alert(), or external dependencies. */
+export function validateInteractiveWidgetHtml(html = '') {
+  const src = String(html || '').trim();
+  const issues = [];
+
+  if (src.length < 1400) {
+    issues.push('Generated output is too short/trivial to be a complete interactive tool.');
+  }
+  if (!/<style[\s>]/i.test(src) || !/<\/style>/i.test(src)) {
+    issues.push('Missing self-contained <style> block.');
+  }
+  if (!/<script[\s>]/i.test(src) || !/<\/script>/i.test(src)) {
+    issues.push('Missing interactive <script> logic.');
+  }
+  if (
+    /<(?:script|link|img)[^>]*(?:src|href)\s*=\s*['"]https?:\/\//i.test(src) ||
+    /\b(?:cdn\.jsdelivr|unpkg\.com|cdnjs\.cloudflare|fonts\.googleapis|esm\.sh)\b/i.test(src) ||
+    /\bfetch\s*\(/i.test(src)
+  ) {
+    issues.push('External CDN/network requests detected — tool must be 100% offline/self-contained.');
+  }
+  if (/\b(?:lorem ipsum|coming soon|todo:|placeholder text)\b/i.test(src)) {
+    issues.push('Placeholder/stub text detected.');
+  }
+  if (/\b(?:window\.)?alert\s*\(/i.test(src)) {
+    issues.push('Uses blocking alert() instead of clean inline UI feedback.');
+  }
+  if (!/<(?:svg|canvas)\b/i.test(src)) {
+    issues.push('Missing dynamic <svg> or <canvas> visual stage.');
+  }
+  if (!/<(?:input|button|select|textarea)\b/i.test(src)) {
+    issues.push('Missing interactive UI controls.');
+  }
+  if (!/(?:addEventListener|onclick|oninput|onchange)\b/i.test(src)) {
+    issues.push('Controls are not wired with JavaScript event handlers.');
+  }
+
+  return { ok: issues.length === 0, issues };
+}
+
+/** Inject safe mobile baseline CSS, theme dataset, height-reporting ResizeObserver, and error boundary. */
+export function injectWidgetBridge(html = '', theme = 'dark') {
+  let out = String(html || '').trim();
+  if (!out) return out;
+  const safeTheme = theme === 'light' ? 'light' : 'dark';
+
+  const baseCss = `<style id="bai-widget-base">*,*::before,*::after{box-sizing:border-box}html,body{margin:0;padding:0;max-width:100%;overflow-x:hidden;-webkit-text-size-adjust:100%}</style>`;
+  if (/<head[^>]*>/i.test(out)) {
+    out = out.replace(/<head([^>]*)>/i, `<head$1>${baseCss}`);
+  } else {
+    out = `${baseCss}${out}`;
+  }
+
+  const bridgeScript = `<script id="bai-widget-bridge">(function(){try{document.documentElement.dataset.theme='${safeTheme}';var post=function(){try{var h=Math.max(document.body?document.body.scrollHeight:0,document.documentElement?document.documentElement.scrollHeight:0);if(h>0&&window.parent)window.parent.postMessage({type:'bai-widget-height',height:Math.ceil(h)},'*');}catch(_){}};if(typeof ResizeObserver==='function'&&document.body){new ResizeObserver(post).observe(document.body);}window.addEventListener('load',function(){post();setTimeout(post,120);setTimeout(post,450);});setTimeout(post,60);window.addEventListener('error',function(ev){try{var b=document.getElementById('bai-err-banner');if(!b){b=document.createElement('div');b.id='bai-err-banner';b.style.cssText='margin:8px;padding:8px 10px;border-radius:10px;background:#7f1d1d;color:#fecaca;font:600 12px/1.4 system-ui,sans-serif;';document.body&&document.body.prepend(b);}b.textContent='Widget script notice: '+(ev&&ev.message||'Unexpected error');}catch(_){}});}catch(_){}})();</script>`;
+
+  if (/<\/body>/i.test(out)) {
+    out = out.replace(/<\/body>/i, `${bridgeScript}</body>`);
+  } else {
+    out = `${out}${bridgeScript}`;
+  }
+  return out;
+}
+
+function cleanHtmlResponse(raw) {
+  let html = stripThinking(raw || '').trim();
+  html = html.replace(/^```(?:html)?\s*\n?/i, '').replace(/\n?```\s*$/i, '').trim();
+  const docIdx = html.search(/<!doctype\s+html|<html[\s>]/i);
+  if (docIdx > 0) html = html.slice(docIdx);
+  const endIdx = html.search(/<\/html>/i);
+  if (endIdx !== -1) html = html.slice(0, endIdx + 7);
+  return html.trim();
+}
+
+/** Tier 3 On-Demand Builder: polished, archetype-driven sandboxed interactive simulator with quality verification. */
+export async function buildCustomInteractiveToolHtml({
+  syllabus = {},
+  topic = {},
+  verifiedSources = [],
+  theme = 'dark',
+  userPrompt = '',
+  signal = null,
+} = {}) {
+  const archetype = selectSimulatorArchetype(syllabus, topic);
+  const isDark = theme !== 'light';
+  const paletteSpec = isDark
+    ? 'Dark Studio Theme (default): page bg #0b1120, card bg #131c31, border rgba(148,163,184,0.2), text #e2e8f0, muted #94a3b8, primary accent #34d399 (emerald), secondary accent #60a5fa (sky).'
+    : 'Clean Light Studio Theme: page bg #f8fafc, card bg #ffffff, border #e2e8f0, text #0f172a, muted #475569, primary accent #059669, secondary accent #2563eb.';
+
+  const sys = `You are a Principal Educational Product Engineer building a genuinely useful, visually engaging interactive simulator in ONE self-contained HTML5 document for "${topic.title}" (${syllabus.name || 'Course'}).
+
+BLUEPRINT ARCHETYPE: ${archetype.label} (${archetype.id})
+- Visual Stage Requirement: ${archetype.visualSpec}
+- Interactive Controls Requirement: ${archetype.interactionsSpec}
+- Challenge Requirement: ${archetype.challengeSpec}
+
+STRICT PRODUCT QUALITY & ARCHITECTURE RULES:
+1. Build a REAL 4-zone interactive lab (NOT a plain text card or static form):
+   - Zone A (Header + Presets): Concise title bar + 2 to 3 one-tap realistic scenario preset pills. Preset #1 MUST render a live visualization immediately on load!
+   - Zone B (Live Visual Stage): A crisp, responsive inline <svg viewBox="..."> or HiDPI <canvas> inside a bordered card that updates dynamically on every slider/click/step. Never use external image URLs.
+   - Zone C (Tactile Controls + Live Mechanism Readout): Clean controls (sliders with live value labels, segmented buttons, switches, or steppers) PLUS a live Formula/Mechanism breakdown explaining WHY each change affects the output.
+   - Zone D (Challenge Panel): Programmatically checked Challenge mode with "Check Answer", "Hint", and "New Challenge" buttons + inline status/streak feedback (NEVER use alert(), confirm(), or prompt()).
+2. Theme & Responsive Polish:
+   - ${paletteSpec}
+   - Mobile-first vertical stack designed for 340px-420px phone width with ZERO horizontal overflow, >=13px readable typography, generous 12px padding, 12px+ border radii, and clear tabular-nums for live values.
+3. Self-Contained Security Rules:
+   - ZERO external <script>, <link>, fonts, CDNs, or fetch() calls. Inline <style> and <script> only.
+   - Guard all DOM/canvas accesses cleanly inside an IIFE after DOM parsing so there are zero runtime errors.
+4. Output ONLY raw HTML starting with <!DOCTYPE html> and ending with </html>. No markdown fences or extra prose.`;
+
+  const srcSnippet = verifiedSources
+    .slice(0, 2)
+    .map(s => `${s.title}: ${String(s.content || '').slice(0, 320)}`)
+    .join('\n');
+
+  const userMsg = [
+    `Course: ${syllabus.code ? `${syllabus.code} — ` : ''}${syllabus.name || ''}`,
+    `Topic: ${topic.title}`,
+    topic.subtopics?.length ? `Written Subtopics to Cover:\n- ${topic.subtopics.join('\n- ')}` : '',
+    topic.keyTerms?.length ? `Key Terms / Formulas: ${topic.keyTerms.join(', ')}` : '',
+    topic.learningObjectives?.length
+      ? `Learning Objectives:\n- ${topic.learningObjectives.join('\n- ')}`
+      : '',
+    `Hands-On Practical Goal: ${topic.practicalGoal || ''}`,
+    srcSnippet ? `Verified Reference Context:\n${srcSnippet}` : '',
+    userPrompt ? `Student's Custom Request / Focus:\n${userPrompt}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
 
   const raw = await aiText({
     system: sys,
-    user: `Topic: ${topic.title}\nPractical Goal: ${topic.practicalGoal || ''}\nObjectives: ${(topic.learningObjectives || []).join('; ')}`,
-    maxTokens: 3200,
+    user: userMsg,
+    maxTokens: 5600,
     timeoutMs: 240000,
     task: 'code',
     signal,
   });
 
-  let html = stripThinking(raw).trim();
-  html = html.replace(/^```(?:html)?\s*\n?/i, '').replace(/\n?```\s*$/i, '').trim();
-  if (!/<html|<body|<div|<script/i.test(html)) {
-    throw new Error('Could not generate a valid interactive widget. Tap Retry.');
+  let html = cleanHtmlResponse(raw);
+  let audit = validateInteractiveWidgetHtml(html);
+
+  // Automatic 1-pass quality repair if the first generation missed visual stage, wiring, or had slop/external deps
+  if (!audit.ok) {
+    try {
+      const repairRaw = await aiText({
+        system: `Repair and upgrade this interactive educational HTML5 simulator so it passes EVERY rule and feels like a polished, high-craft visual lab for "${topic.title}".
+Fix these specific issues:
+- ${audit.issues.join('\n- ')}
+Rules: Keep it 100% self-contained inline <style>+<script>, include a real live-updating <svg> or <canvas> visual stage, working presets, interactive controls wired with addEventListener, and an inline Challenge checker (zero alert()). Output ONLY raw <!DOCTYPE html>...</html>.`,
+        user: `Original Goal: ${topic.practicalGoal || topic.title}\nPalette: ${paletteSpec}\n\nBroken/Incomplete Draft:\n${html.slice(0, 9000)}`,
+        maxTokens: 5600,
+        timeoutMs: 240000,
+        task: 'code',
+        signal,
+      });
+      const repaired = cleanHtmlResponse(repairRaw);
+      const repairedAudit = validateInteractiveWidgetHtml(repaired);
+      if (repairedAudit.ok || repairedAudit.issues.length < audit.issues.length) {
+        html = repaired;
+        audit = repairedAudit;
+      }
+    } catch (err) {
+      if (err?.isCancelled) throw err;
+    }
   }
-  return html;
+
+  if (!/<html|<body|<div|<script/i.test(html) || !/<script/i.test(html)) {
+    throw new Error('Could not generate a valid interactive simulator. Tap Rebuild to retry.');
+  }
+
+  return injectWidgetBridge(html, isDark ? 'dark' : 'light');
 }
 
 /** Generate Mastery Gate (3 applied scenario questions tied to practical work + 1 Feynman prompt). */
@@ -982,7 +1287,16 @@ Include exactly 3 high-signal applied MCQs.`;
   const srcText = verifiedSources.slice(0, 2).map(s => s.content).join('\n');
   const raw = await aiText({
     system: sys,
-    user: `Topic: ${topic.title}\nPractical Goal: ${topic.practicalGoal || ''}\n${practicalSummary ? `Student's Practical Work: ${practicalSummary}\n` : ''}${srcText ? `Reference:\n${srcText.slice(0, 1200)}` : ''}`,
+    user: [
+      `Topic: ${topic.title}`,
+      topic.subtopics?.length ? `Subtopics: ${topic.subtopics.join('; ')}` : '',
+      topic.keyTerms?.length ? `Key Terms: ${topic.keyTerms.join(', ')}` : '',
+      `Practical Goal: ${topic.practicalGoal || ''}`,
+      practicalSummary ? `Student's Practical Work: ${practicalSummary}` : '',
+      srcText ? `Reference:\n${srcText.slice(0, 1200)}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n'),
     maxTokens: 1800,
     timeoutMs: 180000,
     task: 'reasoning',

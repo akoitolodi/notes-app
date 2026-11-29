@@ -4,7 +4,7 @@
  *  - Tier 2: AI-generated declarative Formula Calculators (live safe math) & Case Simulators
  *  - Tier 3: On-demand sandboxed HTML/CSS/JS custom interactive simulator (<iframe sandbox="allow-scripts">)
  */
-import { useState, useMemo, lazy, Suspense } from 'react';
+import { useState, useMemo, useEffect, useRef, lazy, Suspense } from 'react';
 import {
   Play,
   Sparkles,
@@ -14,6 +14,8 @@ import {
   Lightbulb,
   RotateCw,
   Code2,
+  Maximize2,
+  Minimize2,
 } from 'lucide-react';
 import { executeCode } from '../../lib/codeRunner';
 import {
@@ -21,6 +23,7 @@ import {
   generatePracticalLabSpec,
   evaluatePracticalAttempt,
   buildCustomInteractiveToolHtml,
+  selectSimulatorArchetype,
 } from '../../lib/syllabusEngine';
 import MarkdownContent from '../ui/MarkdownContent';
 import { useDialog } from '../ui/DialogProvider';
@@ -62,10 +65,30 @@ export default function PracticalLabView({
   const [grading, setGrading] = useState(false);
   const [gradeResult, setGradeResult] = useState(null);
 
-  // Tier 3 custom sandboxed interactive HTML widget
+  // Tier 3 custom sandboxed interactive HTML simulator
   const [widgetHtml, setWidgetHtml] = useState(cachedWidgetHtml || '');
   const [buildingWidget, setBuildingWidget] = useState(false);
+  const [widgetHeight, setWidgetHeight] = useState(480);
+  const [widgetFullscreen, setWidgetFullscreen] = useState(false);
+  const [customFocus, setCustomFocus] = useState('');
   const [showHint, setShowHint] = useState(false);
+  const iframeRef = useRef(null);
+
+  const archetype = useMemo(() => selectSimulatorArchetype(syllabus, topic), [syllabus, topic]);
+
+  useEffect(() => {
+    const onMsg = e => {
+      if (!iframeRef.current || e.source !== iframeRef.current.contentWindow) return;
+      if (e.data && e.data.type === 'bai-widget-height') {
+        const nextH = Number(e.data.height);
+        if (Number.isFinite(nextH) && nextH > 120) {
+          setWidgetHeight(Math.max(380, Math.min(780, Math.round(nextH) + 12)));
+        }
+      }
+    };
+    window.addEventListener('message', onMsg);
+    return () => window.removeEventListener('message', onMsg);
+  }, []);
 
   const computedOutputs = useMemo(() => {
     if (!labSpec || labSpec.mode !== 'formula-calc') return [];
@@ -148,10 +171,21 @@ export default function PracticalLabView({
     if (buildingWidget) return;
     setBuildingWidget(true);
     try {
-      const html = await buildCustomInteractiveToolHtml({ syllabus, topic });
+      const theme =
+        typeof document !== 'undefined' &&
+        document.documentElement.getAttribute('data-theme') === 'light'
+          ? 'light'
+          : 'dark';
+      const html = await buildCustomInteractiveToolHtml({
+        syllabus,
+        topic,
+        verifiedSources,
+        theme,
+        userPrompt: customFocus.trim(),
+      });
       setWidgetHtml(html);
       onCacheUpdate?.({ widgetHtml: html });
-      toast('Custom interactive simulator built & cached offline!', { type: 'success' });
+      toast('Interactive simulator built & cached offline!', { type: 'success' });
     } catch (err) {
       toast(err.message || 'Could not build interactive tool', { type: 'error' });
     } finally {
@@ -437,30 +471,89 @@ export default function PracticalLabView({
 
       {/* Tier 3: On-Demand Custom Interactive HTML/JS Simulator (Sandboxed) */}
       <div className="explanation-card mt-10">
-        <div className="flex items-center justify-between gap-8">
-          <div>
-            <div style={{ fontSize: 14, fontWeight: 750 }}>Custom Interactive Simulator</div>
-            <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-              Builds a dedicated visual mini-tool for this topic &amp; caches it offline.
+        <div className="flex items-start justify-between gap-8" style={{ flexWrap: 'wrap' }}>
+          <div style={{ flex: '1 1 200px', minWidth: 0 }}>
+            <span className="practical-archetype-pill">{archetype.label}</span>
+            <div style={{ fontSize: 14.5, fontWeight: 750, marginTop: 4 }}>
+              Tier 3 Interactive Simulator
+            </div>
+            <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>
+              Engineers a bespoke visual SVG/Canvas playground, presets, live breakdown &amp; challenge — cached offline.
             </div>
           </div>
           <button
             type="button"
-            className="btn btn-secondary btn-sm"
+            className="btn btn-primary btn-sm"
             disabled={buildingWidget}
             onClick={handleBuildCustomWidget}
           >
-            <Wrench size={13} /> {buildingWidget ? 'Building…' : widgetHtml ? 'Rebuild' : 'Build Tool'}
+            {buildingWidget ? (
+              <>
+                <span className="spinner" style={{ width: 12, height: 12 }} /> Engineering Lab…
+              </>
+            ) : (
+              <>
+                <Wrench size={13} /> {widgetHtml ? 'Upgrade / Rebuild' : 'Build Interactive Lab'}
+              </>
+            )}
           </button>
         </div>
 
+        <input
+          type="text"
+          className="input-field mt-8"
+          value={customFocus}
+          onChange={e => setCustomFocus(e.target.value)}
+          placeholder="Optional focus (e.g. include VLSM steps, vector sliders, or packet loss toggle)…"
+          disabled={buildingWidget}
+        />
+
         {widgetHtml && (
-          <iframe
-            title={`${topic.title} Interactive Simulator`}
-            sandbox="allow-scripts"
-            srcDoc={widgetHtml}
-            className="practical-widget-frame mt-10"
-          />
+          <>
+            <div className="practical-widget-toolbar mt-10">
+              <span style={{ fontSize: 11.5, color: 'var(--text-secondary)', fontWeight: 600 }}>
+                Sandboxed Interactive Canvas · Auto-sized ({widgetHeight}px)
+              </span>
+              <button
+                type="button"
+                className="row-action-chip"
+                onClick={() => setWidgetFullscreen(true)}
+              >
+                <Maximize2 size={12} /> Fullscreen
+              </button>
+            </div>
+            <iframe
+              ref={iframeRef}
+              title={`${topic.title} Interactive Simulator`}
+              sandbox="allow-scripts"
+              srcDoc={widgetHtml}
+              style={{ height: widgetHeight }}
+              className="practical-widget-frame mt-6"
+            />
+          </>
+        )}
+
+        {widgetFullscreen && widgetHtml && (
+          <div className="practical-widget-fullscreen" role="dialog" aria-modal="true">
+            <div className="practical-widget-fullscreen-bar">
+              <span style={{ fontSize: 13.5, fontWeight: 750, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {topic.title} — {archetype.label}
+              </span>
+              <button
+                type="button"
+                className="row-action-chip active-chip"
+                onClick={() => setWidgetFullscreen(false)}
+              >
+                <Minimize2 size={13} /> Exit Fullscreen
+              </button>
+            </div>
+            <iframe
+              title={`${topic.title} Interactive Simulator Fullscreen`}
+              sandbox="allow-scripts"
+              srcDoc={widgetHtml}
+              className="practical-widget-fullscreen-frame"
+            />
+          </div>
         )}
       </div>
     </div>

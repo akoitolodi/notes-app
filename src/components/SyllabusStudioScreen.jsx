@@ -45,6 +45,17 @@ import {
 import MarkdownContent from './ui/MarkdownContent';
 import { useDialog } from './ui/DialogProvider';
 
+const LAB_BADGE_LABELS = {
+  'native-net': 'Net Lab',
+  'native-code': 'Code Lab',
+  'native-math': 'Math Lab',
+  'native-logic': 'Logic Lab',
+  'native-algo': 'Algo Lab',
+  'native-quant': 'Quant Lab',
+  'formula-calc': 'Formula Lab',
+  'case-simulator': 'Case Lab',
+};
+
 const PracticalLabView = lazy(() => import('./syllabus/PracticalLabView'));
 
 export default function SyllabusStudioScreen({
@@ -197,15 +208,19 @@ export default function SyllabusStudioScreen({
     if (!activeSyllabus || syncingWorkspace) return;
     setSyncingWorkspace(true);
     try {
+      const hasAssessments = Array.isArray(activeSyllabus.assessments) && activeSyllabus.assessments.length > 0;
+      const hasWeights = Array.isArray(activeSyllabus.gradingWeights) && activeSyllabus.gradingWeights.length > 0;
       const res = await applySyllabusToWorkspace({
         syllabus: activeSyllabus,
-        syncCalendar: true,
-        syncGrades: true,
+        syncCalendar: hasAssessments,
+        syncGrades: hasWeights,
       });
       setActiveSyllabus(res.syllabus);
       onChanged?.();
       toast(
-        `Synced ${res.syllabus.code} to Courses, Folder & ${res.eventsAdded} Calendar items!`,
+        res.eventsAdded > 0
+          ? `Synced ${res.syllabus.code} to Courses, Folder & ${res.eventsAdded} Calendar items!`
+          : `Synced ${res.syllabus.code} to Courses & Notes Folder!`,
         { type: 'success' }
       );
     } catch (err) {
@@ -399,6 +414,35 @@ export default function SyllabusStudioScreen({
         <div className="editor">
           {topicTab === 'learn' && (
             <>
+              {(activeTopic.subtopics?.length > 0 || activeTopic.keyTerms?.length > 0) && (
+                <div className="explanation-card">
+                  {activeTopic.subtopics?.length > 0 && (
+                    <>
+                      <div className="settings-label" style={{ marginTop: 0 }}>
+                        Written Syllabus Subtopics
+                      </div>
+                      <ul style={{ margin: '4px 0 0 18px', fontSize: 13.5, lineHeight: 1.5 }}>
+                        {activeTopic.subtopics.map((sub, i) => (
+                          <li key={i}>{sub}</li>
+                        ))}
+                      </ul>
+                    </>
+                  )}
+                  {activeTopic.keyTerms?.length > 0 && (
+                    <div
+                      className="flex gap-6"
+                      style={{ flexWrap: 'wrap', marginTop: activeTopic.subtopics?.length > 0 ? 10 : 0 }}
+                    >
+                      {activeTopic.keyTerms.map((term, i) => (
+                        <span key={i} className="syl-concept-chip">
+                          {term}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {activeTopic.learningObjectives?.length > 0 && (
                 <div className="explanation-card">
                   <div className="settings-label" style={{ marginTop: 0 }}>Learning Objectives</div>
@@ -676,7 +720,7 @@ export default function SyllabusStudioScreen({
               onClick={handleSyncWorkspace}
             >
               <CalendarCheck size={12} />{' '}
-              {syncingWorkspace ? 'Syncing…' : activeSyllabus.courseId ? 'Re-sync Workspace' : 'Sync to Course & Calendar'}
+              {syncingWorkspace ? 'Syncing…' : activeSyllabus.courseId ? 'Re-sync Course Folder' : 'Sync to Course & Folder'}
             </button>
           </div>
           <div className="syllabus-progress-track mt-8">
@@ -693,10 +737,12 @@ export default function SyllabusStudioScreen({
           )}
         </div>
 
-        <div className="section-heading">Weekly Modules &amp; Practical Labs</div>
+        <div className="section-heading">Topics, Subtopics &amp; Practical Labs</div>
         <div className="list-group">
           {(activeSyllabus.topics || []).map(t => {
             const m = MASTERY_META[t.masteryState] || MASTERY_META.not_started;
+            const labBadge = LAB_BADGE_LABELS[t.labType] || 'Practical Lab';
+            const subs = Array.isArray(t.subtopics) ? t.subtopics : [];
             return (
               <button
                 key={t.slug}
@@ -714,8 +760,22 @@ export default function SyllabusStudioScreen({
                     <span className={`syllabus-state-pill tone-${m.tone}`}>{m.short}</span>
                   </div>
                   <div className="list-item-subtitle">
-                    {t.module} · {t.practicalGoal}
+                    <span>{t.module}</span>
+                    <span className="syl-lab-badge">{labBadge}</span>
+                    <span> · {t.practicalGoal}</span>
                   </div>
+                  {subs.length > 0 && (
+                    <div className="syl-subtopic-pills">
+                      {subs.slice(0, 3).map((sub, idx) => (
+                        <span key={idx} className="syl-subtopic-chip">
+                          {sub}
+                        </span>
+                      ))}
+                      {subs.length > 3 && (
+                        <span className="syl-subtopic-chip is-more">+{subs.length - 3} more</span>
+                      )}
+                    </div>
+                  )}
                 </div>
                 <ChevronRight size={17} className="list-item-chevron" />
               </button>
@@ -750,13 +810,13 @@ export default function SyllabusStudioScreen({
         Syllabus Studio
       </div>
       <div style={{ padding: '0 var(--gutter) 12px', fontSize: 13, color: 'var(--text-secondary)', lineHeight: 1.45 }}>
-        Upload your semester syllabus (PDF, DOCX, PPTX, photo, or text). AI maps every topic, verifies open-source readings, and builds hands-on practical labs + mastery gates.
+        Upload your syllabus (PDF, DOCX, PPTX, photo, or text). AI extracts every written topic and subtopic, verifies open-source readings, and unlocks interactive simulators + mastery gates.
       </div>
 
       {(creating || syllabi.length === 0) && (
         <div className="explanation-card" style={{ margin: '0 var(--gutter) 14px' }}>
           <div className="settings-label" style={{ marginTop: 0 }}>
-            Analyze Semester Syllabus
+            Analyze Syllabus Topics &amp; Labs
           </div>
           <input
             className="input-field"
@@ -767,7 +827,7 @@ export default function SyllabusStudioScreen({
           <textarea
             className="ai-input mt-8"
             rows={5}
-            placeholder="Paste your syllabus outline, weekly topics, grading breakdown & exam dates — OR upload a file/photo below…"
+            placeholder="Paste your course outline, weekly topics, and subtopics — OR upload a file/photo below…"
             value={pastedText}
             onChange={e => setPastedText(e.target.value)}
           />
