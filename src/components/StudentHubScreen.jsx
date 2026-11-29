@@ -513,6 +513,31 @@ export default function StudentHubScreen({
     [schoolCalendar, todayKey]
   );
 
+  // Pre-index visible official calendar events by YYYY-MM-DD for O(1) Month Grid lookup
+  const officialEventsByDate = useMemo(() => {
+    const map = new Map();
+    const daysInMonth = new Date(viewYear, viewMonth + 1, 0).getDate();
+    const ymPrefix = `${viewYear}-${String(viewMonth + 1).padStart(2, '0')}`;
+    const monthStart = `${ymPrefix}-01`;
+    const monthEnd = `${ymPrefix}-${String(daysInMonth).padStart(2, '0')}`;
+
+    for (const ev of officialVisibleEvents) {
+      const start = ev.startDate;
+      const end = ev.endDate || start;
+      if (!start || end < monthStart || start > monthEnd) continue;
+      const clampedStart = start < monthStart ? monthStart : start;
+      const clampedEnd = end > monthEnd ? monthEnd : end;
+      const sDay = Number(clampedStart.slice(8, 10)) || 1;
+      const eDay = Number(clampedEnd.slice(8, 10)) || sDay;
+      for (let d = sDay; d <= eDay; d++) {
+        const key = `${ymPrefix}-${String(d).padStart(2, '0')}`;
+        if (!map.has(key)) map.set(key, []);
+        map.get(key).push(ev);
+      }
+    }
+    return map;
+  }, [officialVisibleEvents, viewYear, viewMonth]);
+
   const monthTimelineEvents = useMemo(() => {
     const ymPrefix = `${viewYear}-${String(viewMonth + 1).padStart(2, '0')}`;
     const lastDayNum = new Date(viewYear, viewMonth + 1, 0).getDate();
@@ -978,9 +1003,7 @@ export default function StudentHubScreen({
               {calendarCells.map((cell, idx) => {
                 if (!cell) return <div key={`empty-${idx}`} className="cal-cell cal-cell-empty" />;
                 const dayItems = itemsByDate.get(cell.dateKey) || [];
-                const dayOfficial = officialVisibleEvents.filter(
-                  ev => ev.startDate <= cell.dateKey && cell.dateKey <= (ev.endDate || ev.startDate)
-                );
+                const dayOfficial = officialEventsByDate.get(cell.dateKey) || [];
                 const primaryOfficial =
                   dayOfficial.find(ev => ev.kind === 'exam') ||
                   dayOfficial.find(ev => ev.kind === 'holiday' || ev.kind === 'no-class') ||

@@ -15,12 +15,15 @@ import { resolveAnnouncementCourse } from '../src/lib/announcementSchedule';
 import { matchCanvasCourseToLocal, filterCanvasCoursesByTerm } from '../src/lib/canvasFiles';
 import { detectSyllabusMaterial, scanLocalCoursesForSyllabus } from '../src/lib/syllabusEngine';
 import {
+  normalizeAzureRegion,
   buildAzureSsml,
   synthesizeAzureSpeech,
   ocrImageWithAzure,
 } from '../src/lib/azureServices';
 import { buildProviderChatRequest } from '../src/lib/aiCore';
-import { PROVIDERS } from '../src/lib/aiConfig';
+import { PROVIDERS, getAiMode } from '../src/lib/aiConfig';
+import { filterSafeSyncPayload } from '../src/lib/baiDrop';
+import { speakSegment } from '../src/lib/audioStudy';
 import {
   buildSafeCloudBackupPayload,
   publishBaiDropGist,
@@ -204,12 +207,14 @@ describe('v3.0.0 — 4. Azure Student Pack (Speech TTS, Document OCR & Foundry)'
     expect(okRes.voice).toBe('en-PH-JamesNeural');
   });
 
-  it('ocrImageWithAzure submits bytes & polls Operation-Location for crisp text', async () => {
+  it('ocrImageWithAzure submits JSON base64Source & polls Operation-Location for crisp text', async () => {
     let step = 0;
-    const mockFetch = async url => {
+    const mockFetch = async (url, init) => {
       step += 1;
       if (step === 1) {
         expect(url).toContain('/documentintelligence/documentModels/prebuilt-read:analyze');
+        expect(init.headers['Content-Type']).toBe('application/json');
+        expect(JSON.parse(init.body).base64Source).toBe('SGVsbG8=');
         return {
           ok: true,
           status: 202,
@@ -318,26 +323,76 @@ describe('v3.0.0 — 5. GitHub Gist Cloud Backup, Vault Exclusion & In-App Updat
   });
 
   it('compareSemver & checkForAppUpdate detect newer GitHub release APK accurately', async () => {
-    expect(APP_VERSION).toBe('3.0.0');
-    expect(compareSemver('3.0.0', '2.7.1')).toBe(1);
-    expect(compareSemver('2.7.1', '3.0.0')).toBe(-1);
-    expect(compareSemver('v3.0.0', '3.0.0')).toBe(0);
+    expect(APP_VERSION).toBe('3.1.0');
+    expect(compareSemver('3.1.0', '3.0.0')).toBe(1);
+    expect(compareSemver('3.0.0', '3.1.0')).toBe(-1);
+    expect(compareSemver('v3.1.0', '3.1.0')).toBe(0);
 
     const upd = await checkForAppUpdate({
-      currentVersion: '2.7.1',
+      currentVersion: '3.0.0',
       fetchImpl: async () => ({
         ok: true,
         json: async () => ({
-          tag_name: 'v3.0.0',
-          name: 'Notes by Bai v3.0.0',
-          body: 'Student Pack Release',
-          html_url: 'https://github.com/akoitolodi/notes-app/releases/tag/v3.0.0',
-          assets: [{ name: 'Notes-by-Bai-v3.0.0.apk', browser_download_url: 'https://example.com/app.apk' }],
+          tag_name: 'v3.1.0',
+          name: 'Notes by Bai v3.1.0',
+          body: 'Bug Hunt & Student Pack Release',
+          html_url: 'https://github.com/akoitolodi/notes-app/releases/tag/v3.1.0',
+          assets: [{ name: 'Notes-by-Bai-v3.1.0.apk', browser_download_url: 'https://example.com/app.apk' }],
         }),
       }),
     });
     expect(upd.hasUpdate).toBe(true);
     expect(upd.downloadUrl).toBe('https://example.com/app.apk');
+  });
+});
+
+describe('v3.1.0 — 7. Azure Region/Feedback, BaiDrop Phone-to-Phone, Onboarding & Bug-Hunt Guards', () => {
+  it('normalizeAzureRegion converts friendly portal labels and getAiMode defaults to direct', () => {
+    expect(normalizeAzureRegion('East Asia')).toBe('eastasia');
+    expect(normalizeAzureRegion('Japan East')).toBe('japaneast');
+    expect(normalizeAzureRegion('West US 2')).toBe('westus2');
+    expect(getAiMode()).toBe('direct');
+  });
+
+  it('filterSafeSyncPayload strictly excludes isDecoyVault alongside locked and systemVault folders', () => {
+    const safe = filterSafeSyncPayload({
+      folders: [
+        { id: 1, name: 'CS', locked: false, mode: 'study' },
+        { id: 2, name: 'Decoy', locked: false, isDecoyVault: true, mode: 'study' },
+      ],
+      notes: [
+        { id: 10, folderId: 1, title: 'Public', body: 'ok', trashed: false },
+        { id: 11, folderId: 2, title: 'Decoy Secret', body: 'hidden', trashed: false },
+      ],
+    });
+    expect(safe.folders.map(f => f.name)).toEqual(['CS']);
+    expect(safe.notes.map(n => n.title)).toEqual(['Public']);
+  });
+
+  it('OnboardingGuideModal has zero retired providers, checks .key in App.jsx, and ships QrScannerModal + shareBaiFile', () => {
+    const onboardSrc = fs.readFileSync(path.join(root, 'src/components/OnboardingGuideModal.jsx'), 'utf8');
+    const quickBlock = onboardSrc.match(/const QUICK_AI_CHOICES = \[([\s\S]*?)\]/)?.[1] || '';
+    expect(quickBlock).not.toContain('deepseek');
+    expect(quickBlock).not.toContain("'openai'");
+    expect(onboardSrc).toContain('glass-aurora');
+    expect(onboardSrc).toContain('Canvas Files');
+
+    const appSrc = fs.readFileSync(path.join(root, 'src/App.jsx'), 'utf8');
+    expect(appSrc).not.toContain('getDirectConfig().apiKey');
+    expect(appSrc).toContain('getDirectConfig().key');
+    expect(appSrc).toContain('importNoteBaiBundle');
+
+    const qrSrc = fs.readFileSync(path.join(root, 'src/components/QrScannerModal.jsx'), 'utf8');
+    expect(qrSrc).toContain('BarcodeDetector');
+    expect(qrSrc).toContain('BAIGIST:');
+
+    const baiDropSrc = fs.readFileSync(path.join(root, 'src/lib/baiDrop.js'), 'utf8');
+    expect(baiDropSrc).toContain('export async function shareBaiFile');
+
+    const manifest = fs.readFileSync(path.join(root, 'android/app/src/main/AndroidManifest.xml'), 'utf8');
+    expect(manifest).toContain('application/json');
+
+    expect(typeof speakSegment).toBe('function');
   });
 });
 

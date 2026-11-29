@@ -12,6 +12,7 @@ import {
   buildNoteBaiBundle,
   encodeBaiShareCode,
   downloadBaiFile,
+  shareBaiFile,
 } from '../lib/baiDrop';
 import { generateQrSvg } from '../lib/qrSvg';
 import { isGithubConfigured, publishBaiDropGist } from '../lib/githubSync';
@@ -91,6 +92,19 @@ export default function BaiDropSheet({ open, onClose, note, folderName = 'Shared
     toast('Downloaded portable .bai.json bundle!', { type: 'success' });
   };
 
+  const handleQuickShare = async () => {
+    try {
+      const outcome = await shareBaiFile(bundle);
+      if (outcome === 'shared') {
+        toast('Opened system Share Sheet — pick Quick Share / Nearby Share or Messenger!', { type: 'success' });
+      } else if (outcome === 'downloaded') {
+        toast('Downloaded .bai.json bundle to send to your classmate!', { type: 'success' });
+      }
+    } catch (err) {
+      toast(err?.message || 'Could not open Share Sheet', { type: 'error' });
+    }
+  };
+
   return createPortal(
     <div className="sheet-backdrop" onClick={onClose}>
       <div className="sheet-panel" onClick={e => e.stopPropagation()}>
@@ -136,10 +150,13 @@ export default function BaiDropSheet({ open, onClose, note, folderName = 'Shared
         ) : null}
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 10 }}>
+          <button type="button" className="btn btn-primary w-full" onClick={handleQuickShare}>
+            <Share2 size={16} /> Share via Quick Share / Apps (.bai.json)
+          </button>
           {!gistShare && (
             <button
               type="button"
-              className="btn btn-primary w-full"
+              className="btn btn-secondary w-full"
               disabled={publishingGist || !githubReady}
               onClick={handlePublishGistQr}
             >

@@ -244,10 +244,18 @@ function speakLocalFallback({ cleanText, safeRate, pitch, speaker, onEnd, onErro
 
 /**
  * Speak a single utterance.
- * Uses Azure Neural HD voices when configured + online, with seamless automatic fallback
+ * Uses Azure Neural HD voices when configured + online, with optional automatic fallback
  * to Native Android TTS or Web Speech API when offline or unconfigured.
  */
-export function speakSegment({ text, rate = 1, speaker = 'Narrator', onEnd, onError }) {
+export function speakSegment({
+  text,
+  rate = 1,
+  speaker = 'Narrator',
+  onEnd,
+  onError,
+  onEngine = null,
+  allowFallback = true,
+}) {
   if (!isSpeechSupported()) {
     onError?.(new Error('Text-to-Speech is not available on this device browser.'));
     return null;
@@ -257,6 +265,15 @@ export function speakSegment({ text, rate = 1, speaker = 'Narrator', onEnd, onEr
   const cleanText = stripForSpeech(text);
   const safeRate = Math.max(0.5, Math.min(2.0, Number(rate) || 1));
   const pitch = speaker === 'Tutor' ? 0.9 : speaker === 'Host' ? 1.08 : 1.0;
+
+  const triggerFallback = reason => {
+    if (!allowFallback) {
+      onError?.(new Error(reason || 'Azure Neural Speech failed — check Speech Key & Region.'));
+      return;
+    }
+    onEngine?.({ engine: 'device', fallbackReason: reason || '' });
+    speakLocalFallback({ cleanText, safeRate, pitch, speaker, onEnd, onError });
+  };
 
   const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
   if (isAzureSpeechConfigured() && isOnline && typeof Audio !== 'undefined') {
@@ -270,14 +287,22 @@ export function speakSegment({ text, rate = 1, speaker = 'Narrator', onEnd, onEr
     })
       .then(res => {
         if (gen !== speechGeneration) return;
-        if (!res?.ok || !res.blob) {
-          speakLocalFallback({ cleanText, safeRate, pitch, speaker, onEnd, onError });
+        if (!res?.ok || (!res.blob && !res.audioDataUrl)) {
+          triggerFallback(res?.error || 'Azure Speech request failed');
           return;
         }
-        const url = URL.createObjectURL(res.blob);
-        activeAzureUrl = url;
-        const audio = new Audio(url);
+        let srcUrl = res.audioDataUrl || '';
+        if (!srcUrl && res.blob && typeof URL !== 'undefined' && URL.createObjectURL) {
+          srcUrl = URL.createObjectURL(res.blob);
+          activeAzureUrl = srcUrl;
+        }
+        if (!srcUrl) {
+          triggerFallback('Could not create playable audio source');
+          return;
+        }
+        const audio = new Audio(srcUrl);
         activeAzureAudio = audio;
+        onEngine?.({ engine: 'azure', voice: res.voice });
         audio.onended = () => {
           if (gen !== speechGeneration) return;
           stopAzurePlayback();
@@ -286,23 +311,24 @@ export function speakSegment({ text, rate = 1, speaker = 'Narrator', onEnd, onEr
         audio.onerror = () => {
           if (gen !== speechGeneration) return;
           stopAzurePlayback();
-          speakLocalFallback({ cleanText, safeRate, pitch, speaker, onEnd, onError });
+          triggerFallback('Audio playback error');
         };
         const playPromise = audio.play();
         if (playPromise && typeof playPromise.catch === 'function') {
-          playPromise.catch(() => {
+          playPromise.catch(err => {
             if (gen !== speechGeneration) return;
             stopAzurePlayback();
-            speakLocalFallback({ cleanText, safeRate, pitch, speaker, onEnd, onError });
+            triggerFallback(err?.message || 'Audio playback blocked');
           });
         }
       })
-      .catch(() => {
+      .catch(err => {
         if (gen !== speechGeneration) return;
-        speakLocalFallback({ cleanText, safeRate, pitch, speaker, onEnd, onError });
+        triggerFallback(err?.message || 'Network error reaching Azure Speech');
       });
     return { azureStreaming: true };
   }
 
+  onEngine?.({ engine: 'device', fallbackReason: isOnline ? '' : 'offline' });
   return speakLocalFallback({ cleanText, safeRate, pitch, speaker, onEnd, onError });
 }

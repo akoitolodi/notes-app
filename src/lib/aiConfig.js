@@ -267,9 +267,9 @@ export const PROVIDERS = {
 
 export function getAiMode() {
   try {
-    return localStorage.getItem(MODE_KEY) || 'termux';
+    return localStorage.getItem(MODE_KEY) || 'direct';
   } catch {
-    return 'termux';
+    return 'direct';
   }
 }
 

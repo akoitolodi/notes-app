@@ -7,6 +7,9 @@
  * - Portable `.bai.json` bundles let classmates share a single note (title, markdown body,
  *   flashcards, quiz) 100% offline via Bluetooth, AirDrop, Nearby Share, or QR/Share Code.
  */
+import { Capacitor } from '@capacitor/core';
+import { Filesystem, Directory, Encoding } from '@capacitor/filesystem';
+import { Share } from '@capacitor/share';
 import { db, createFolder, createNote } from '../store/db';
 
 export const BAIDROP_VERSION = 1;
@@ -129,13 +132,66 @@ export function downloadBaiFile(bundle) {
 }
 
 /**
+ * 1-Tap Phone-to-Phone Share via Android Quick Share / Nearby Share / Bluetooth / Messenger.
+ * Writes `.bai.json` into app Cache and opens native Share Sheet on Android (falls back to Web Share or download).
+ */
+export async function shareBaiFile(bundle) {
+  const slug = String(bundle?.note?.title || 'note')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 40) || 'note';
+  const filename = `${slug}.bai.json`;
+  const jsonText = JSON.stringify(bundle, null, 2);
+
+  if (Capacitor.isNativePlatform?.()) {
+    const file = await Filesystem.writeFile({
+      path: filename,
+      data: jsonText,
+      directory: Directory.Cache,
+      encoding: Encoding.UTF8,
+    });
+    try {
+      await Share.share({
+        title: `${bundle?.note?.title || 'Study Note'} (.bai.json)`,
+        text: `Notes by Bai study note: ${bundle?.note?.title || 'Shared Note'}`,
+        files: [file.uri],
+        dialogTitle: 'Share note via Quick Share / Apps',
+      });
+      return 'shared';
+    } catch (err) {
+      if (/cancel|abort/i.test(String(err?.message || err))) return 'cancelled';
+      throw err;
+    }
+  }
+
+  if (typeof navigator !== 'undefined' && navigator.share && typeof File !== 'undefined') {
+    try {
+      const f = new File([jsonText], filename, { type: 'application/json' });
+      if (!navigator.canShare || navigator.canShare({ files: [f] })) {
+        await navigator.share({
+          title: `${bundle?.note?.title || 'Study Note'} (.bai.json)`,
+          files: [f],
+        });
+        return 'shared';
+      }
+    } catch (err) {
+      if (err?.name === 'AbortError') return 'cancelled';
+    }
+  }
+
+  downloadBaiFile(bundle);
+  return 'downloaded';
+}
+
+/**
  * Filter unlocked, non-vault folders & notes strictly before any Local Wi-Fi LAN Sync.
  * Exported directly so unit tests verify the Zero-AI & Hidden Vault guarantee!
  */
 export function filterSafeSyncPayload({ folders = [], notes = [], plannerItems = [], classSchedule = [] }) {
   const blockedFolderIds = new Set(
     folders
-      .filter(f => f.locked || f.isSystemVault || f.mode === 'vault')
+      .filter(f => f.locked || f.isSystemVault || f.isDecoyVault || f.mode === 'vault')
       .map(f => f.id)
   );
   const safeFolders = folders.filter(f => !blockedFolderIds.has(f.id));

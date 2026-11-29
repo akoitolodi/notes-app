@@ -21,6 +21,8 @@ import {
   FolderPlus,
   Compass,
   Zap,
+  Share2,
+  BookOpen,
 } from 'lucide-react';
 import {
   PROVIDERS,
@@ -32,8 +34,8 @@ import {
   setKeyForProvider,
   getKeyForProvider,
 } from '../lib/aiConfig';
-import { createAbortController } from '../lib/aiCore';
-import { THEME_KEY, THEME_PRESET_KEY, getSettings, applySettings } from '../theme';
+import { createAbortController, buildProviderChatRequest } from '../lib/aiCore';
+import { THEME_KEY, THEME_PRESET_KEY, SURFACE_KEY, normalizeSurface, getSettings, applySettings } from '../theme';
 import {
   markOnboardingDone,
   createStarterContent,
@@ -57,25 +59,47 @@ const FEATURE_CARDS = [
   },
   {
     id: 'schedule',
-    badge: 'PDF Schedule & Timetable',
-    title: 'Turn Your COR / Class Schedule PDF into Courses',
-    desc: 'Upload your school Class Schedule PDF once to build your weekly 30-min Timetable Grid, Up Next bar, Subject folders, and persistent 10-min class reminders.',
+    badge: 'Schedule & School Calendar',
+    title: 'COR Timetable, Official Calendar & GEC F2F/Virtual',
+    desc: 'Upload your Class Schedule PDF or School Calendar photo to build your weekly Timetable, full-month Exam & Holiday timeline, and GEC Set A/B tags.',
     icon: Calendar,
     tone: '#0ea5e9',
-    tryLabel: 'Open Timetable & Courses',
+    tryLabel: 'Open Timetable & Calendar',
     tryAction: 'schedule',
-    previewLines: ['IPT 101A · TTh 4:30-5:30 PM', 'IT 3 · Lab 503C · 8 Courses', 'Next Class in 10m alert'],
+    previewLines: ['IPT 101A · TTh 4:30 PM', 'Exam & Holiday Month View', 'GEC Set A F2F / Virtual'],
   },
   {
-    id: 'announcements',
-    badge: 'Smart Announcements',
-    title: 'Auto-Matched Class Times, Quick Links & Reply',
-    desc: 'Connect Canvas RSS feeds or paste announcements — each post secretly links only to its matching course time, highlights Google Meet/Chat pills, and lets you reply.',
+    id: 'canvas-files',
+    badge: 'Canvas Files & Alerts',
+    title: 'Auto-Grab Professor Slides (No API Tokens Needed)',
+    desc: 'Sign in directly to your school Canvas inside Courses to detect newly uploaded prof slides & handouts — even when school admins turn off Personal Access Tokens.',
     icon: Megaphone,
     tone: '#f59e0b',
     tryLabel: 'Open Announcements',
     tryAction: 'announcements',
-    previewLines: ['IPT 101A · Thu 4:30 PM · IT 3', '[Open Google Meet] [Reply]', 'Save Teacher in 1 tap'],
+    previewLines: ['Active-Term Filter', '1-Tap Import & AI Index', 'New Prof Files Badges'],
+  },
+  {
+    id: 'syllabus',
+    badge: 'AI Syllabus Studio',
+    title: 'Scan Your Imported Courses into a Semester Roadmap',
+    desc: 'Tap "Scan My Courses" inside Syllabus Studio to auto-detect syllabi already in your folders and build weekly study guides, practical labs & Mastery Gates.',
+    icon: BookOpen,
+    tone: '#8b5cf6',
+    tryLabel: 'Open Courses & Syllabus',
+    tryAction: 'schedule',
+    previewLines: ['Scan My Courses Locally', 'Verified Open Readings', 'Practical Lab & Mastery Gate'],
+  },
+  {
+    id: 'baidrop',
+    badge: 'BaiDrop Share',
+    title: 'Share Notes & Quizzes Phone-to-Phone in 1 Tap',
+    desc: 'Send any note (plus its flashcards & quiz) to classmates via Quick Share / Nearby Share (.bai.json) or scan their BAIDROP QR code straight with your camera.',
+    icon: Share2,
+    tone: '#ec4899',
+    tryLabel: 'Open Settings -> BaiDrop',
+    tryAction: 'home',
+    previewLines: ['Live Camera QR Scanner', 'Quick Share / Messenger', 'Zero Cloud Login Needed'],
   },
   {
     id: 'viewer',
@@ -115,13 +139,14 @@ const FEATURE_CARDS = [
 const QUICK_AI_CHOICES = [
   'groq',
   'gemini',
+  'nvidia',
+  'kilo',
   'openrouter',
   'cerebras',
-  'deepseek',
   'sambanova',
   'github',
   'mistral',
-];
+].filter(id => Boolean(PROVIDERS[id]));
 
 export default function OnboardingGuideModal({
   initialView = 'wizard', // 'wizard' | 'guide'
@@ -135,6 +160,7 @@ export default function OnboardingGuideModal({
   const [step, setStep] = useState(0); // 0..4
   const [tourIdx, setTourIdx] = useState(0);
   const [themeVal, setThemeVal] = useState(() => getSettings().theme || 'auto');
+  const [surfaceVal, setSurfaceVal] = useState(() => normalizeSurface(getSettings().surface));
 
   // Step 2: Easy AI API setup
   const [aiProvider, setAiProvider] = useState('groq');
@@ -176,6 +202,17 @@ export default function OnboardingGuideModal({
     applySettings();
   };
 
+  const handleSurfacePick = nextSurface => {
+    const clean = normalizeSurface(nextSurface);
+    setSurfaceVal(clean);
+    try {
+      localStorage.setItem(SURFACE_KEY, clean);
+    } catch {
+      // ignore
+    }
+    applySettings();
+  };
+
   const handleSelectProvider = pid => {
     setAiProvider(pid);
     const saved = getKeyForProvider(pid);
@@ -209,12 +246,15 @@ export default function OnboardingGuideModal({
     setAiStatusMsg('');
     const ctrl = createAbortController(12000);
     try {
-      const res = await fetch(`${preset.baseUrl.replace(/\/+$/, '')}/chat/completions`, {
+      const reqTarget = buildProviderChatRequest({
+        providerId: aiProvider,
+        baseUrl: preset.baseUrl,
+        key: trimmed,
+        apiVersion: preset.apiVersion,
+      });
+      const res = await fetch(reqTarget.url, {
         method: 'POST',
-        headers: {
-          Authorization: `Bearer ${trimmed}`,
-          'Content-Type': 'application/json',
-        },
+        headers: reqTarget.headers,
         body: JSON.stringify({
           model: preset.defaultModel,
           messages: [{ role: 'user', content: 'Reply OK' }],
@@ -485,7 +525,7 @@ export default function OnboardingGuideModal({
 
                 <div style={{ marginTop: 12 }}>
                   <div className="settings-label" style={{ marginBottom: 6 }}>
-                    Pick Your Look (Studio Fast Mode)
+                    Pick Your Look &amp; Surface
                   </div>
                   <div className="view-switcher view-switcher-inline" style={{ margin: 0 }}>
                     {[
@@ -499,6 +539,22 @@ export default function OnboardingGuideModal({
                         type="button"
                         className={`view-switch-btn${themeVal === id ? ' active' : ''}`}
                         onClick={() => handleThemePick(id)}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="view-switcher view-switcher-inline" style={{ margin: '8px 0 0' }}>
+                    {[
+                      ['studio', 'Studio Fast'],
+                      ['glass-frosted', 'Frosted Glass'],
+                      ['glass-aurora', 'Aurora Glass'],
+                    ].map(([id, lbl]) => (
+                      <button
+                        key={id}
+                        type="button"
+                        className={`view-switch-btn${surfaceVal === id ? ' active' : ''}`}
+                        onClick={() => handleSurfacePick(id)}
                       >
                         {lbl}
                       </button>
@@ -521,7 +577,8 @@ export default function OnboardingGuideModal({
                 <div className="onboard-ai-cards">
                   {[
                     { id: 'groq', title: 'Groq', sub: 'Fastest · Free Tier (Recommended)' },
-                    { id: 'gemini', title: 'Google Gemini', sub: 'Great for OCR & Study Packs · Free' },
+                    { id: 'gemini', title: 'Google Gemini', sub: 'Best Free OCR & Study Packs' },
+                    { id: 'nvidia', title: 'NVIDIA', sub: 'Huge Free Vision & Thinking' },
                   ].map(card => (
                     <button
                       key={card.id}
@@ -671,6 +728,10 @@ export default function OnboardingGuideModal({
                     </div>
                   )}
                 </div>
+
+                <div className="settings-tip" style={{ marginTop: 12, marginBottom: 0 }}>
+                  Using Canvas? After setup, open <strong>Courses → Canvas Files</strong> and sign in on your school&apos;s Canvas page to grab professor slides &amp; handouts — no API token needed!
+                </div>
               </div>
             )}
 
@@ -735,7 +796,13 @@ export default function OnboardingGuideModal({
                 </div>
                 <div className="onboard-checklist">
                   <div className="onboard-check-row is-ok">
-                    <Check size={14} /> <span>Appearance: <strong>{themeVal.toUpperCase()}</strong> (Studio Fast Mode)</span>
+                    <Check size={14} />{' '}
+                    <span>
+                      Look &amp; Surface:{' '}
+                      <strong>
+                        {themeVal.toUpperCase()} · {surfaceVal === 'glass-aurora' ? 'Aurora Glass' : surfaceVal === 'glass-frosted' ? 'Frosted Glass' : 'Studio Fast'}
+                      </strong>
+                    </span>
                   </div>
                   <div className={`onboard-check-row ${aiKey.trim() ? 'is-ok' : ''}`}>
                     <Check size={14} />{' '}
@@ -766,6 +833,9 @@ export default function OnboardingGuideModal({
                       <strong>{wantStarterNote ? 'Interactive Welcome Note ready' : 'Blank start'}</strong>
                     </span>
                   </div>
+                </div>
+                <div className="settings-tip" style={{ marginTop: 10, marginBottom: 0 }}>
+                  Tip: Have GitHub Student Pack? Unlock <strong>Azure HD Neural Voices</strong>, <strong>Document Intelligence OCR</strong>, and <strong>Private GitHub Cloud Backup</strong> anytime inside Settings.
                 </div>
               </div>
             )}

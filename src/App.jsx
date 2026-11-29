@@ -219,7 +219,7 @@ export default function App() {
         const onboardingDone = localStorage.getItem(ONBOARDING_DONE_KEY) === 'true';
         if (onboardingDone) return;
         const { getDirectConfig } = await import('./lib/aiConfig');
-        const hasApiKey = Boolean(getDirectConfig().apiKey?.trim());
+        const hasApiKey = Boolean(getDirectConfig().key?.trim());
         if (hasApiKey) return;
         const [noteCount, courseCount] = await Promise.all([
           db.notes.count().catch(() => 0),
@@ -261,20 +261,60 @@ export default function App() {
     };
   }, [ready]);
 
-  // Android "Share to Notes by Bai" Intent Receiver (PDF, PPTX, DOCX, image, or text/link)
+  // Android "Share to Notes by Bai" Intent Receiver (PDF, PPTX, DOCX, image, .bai.json, or BAIDROP/Canvas text)
   useEffect(() => {
-    const consumeSharePayload = detail => {
+    const tryImportBaiDrop = async rawStr => {
+      const s = String(rawStr || '').trim();
+      if (!s) return false;
+      const isCode =
+        s.startsWith('BAIDROP1:') ||
+        /^BAIGIST:/i.test(s) ||
+        /^https?:\/\/gist\.github\.com\//i.test(s);
+      const isBaiJson = s.startsWith('{') && s.includes('"notes-by-bai"');
+      if (!isCode && !isBaiJson) return false;
+      try {
+        let payloadText = s;
+        if (/^(?:BAIGIST:|https?:\/\/gist\.github\.com\/)/i.test(s)) {
+          const { fetchBaiDropGist } = await import('./lib/githubSync');
+          payloadText = await fetchBaiDropGist(s);
+        }
+        const { importNoteBaiBundle } = await import('./lib/baiDrop');
+        const res = await importNoteBaiBundle(payloadText);
+        bumpSidebar();
+        if (res?.note) {
+          setFolder(res.folder || { id: '__all__', name: 'All Notes' });
+          setNote(res.note);
+          setScreen('editor');
+        }
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    const consumeSharePayload = async detail => {
       if (!detail || typeof detail !== 'object') return;
       try {
         if (detail.base64 && detail.fileName) {
           const bin = atob(detail.base64);
           const bytes = new Uint8Array(bin.length);
           for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          if (/\.bai\.json$/i.test(detail.fileName) || detail.mimeType === 'application/json') {
+            const textStr = new TextDecoder().decode(bytes);
+            if (await tryImportBaiDrop(textStr)) {
+              if (typeof window !== 'undefined') window.__BAI_SHARED_PAYLOAD__ = null;
+              return;
+            }
+          }
           const file = new File([bytes], detail.fileName, {
             type: detail.mimeType || 'application/octet-stream',
           });
           setSharedImport({ file, title: detail.title || '' });
         } else if (detail.text) {
+          if (await tryImportBaiDrop(detail.text)) {
+            if (typeof window !== 'undefined') window.__BAI_SHARED_PAYLOAD__ = null;
+            return;
+          }
           setSharedImport({ text: detail.text, title: detail.title || 'Shared from Canvas' });
         }
       } catch {

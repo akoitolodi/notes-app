@@ -64,8 +64,9 @@ Base-50 Grading: Transmutes a raw score using 50 + 50 × (score / total).
 
 ## 4. Today's Quick Setup Checklist
 - [ ] Import your Class Schedule / COR PDF under Courses
+- [ ] Sign in to Canvas Files under Courses (even with API tokens disabled!)
+- [ ] Upload your School Calendar photo/PDF in Planner
 - [ ] Connect a free Groq or Gemini key in Settings (optional)
-- [ ] Add your Canvas calendar or announcements link
 `;
 
 export async function createStarterContent({
@@ -95,7 +96,7 @@ export async function createStarterContent({
       existingFolders.find(f => !f.locked && !f.isSystemVault) ||
       null;
     const existingNotes = await db.notes.toArray().catch(() => []);
-    const dup = existingNotes.find(n => !n.deleted && n.title === STARTER_WELCOME_TITLE);
+    const dup = existingNotes.find(n => !n.trashed && n.title === STARTER_WELCOME_TITLE);
     if (dup) {
       welcomeNote = dup;
     } else {

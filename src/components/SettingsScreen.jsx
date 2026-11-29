@@ -2,7 +2,7 @@
  * SettingsScreen — Appearance, Reading & AI Style, AI Backend (Direct + Termux),
  * Provider model chips, Key reveal toggles, Backup/Restore JSON, and About.
  */
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, lazy, Suspense } from 'react';
 import {
   ChevronLeft,
   Eye,
@@ -32,6 +32,7 @@ import {
   CloudDownload,
   RefreshCw,
   CheckCircle2,
+  QrCode,
 } from 'lucide-react';
 import {
   THEME_KEY,
@@ -136,6 +137,8 @@ import { APP_VERSION, checkForAppUpdate } from '../lib/appUpdater';
 import { speakSegment } from '../lib/audioStudy';
 import PinLockSheet from './PinLockSheet';
 import { useDialog } from './ui/DialogProvider';
+
+const QrScannerModal = lazy(() => import('./QrScannerModal'));
 
 function HoldToUnlockButton({ onUnlock, durationMs = 1400 }) {
   const [pct, setPct] = useState(0);
@@ -298,6 +301,7 @@ export default function SettingsScreen({
 
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateInfo, setUpdateInfo] = useState(null);
+  const [qrScannerOpen, setQrScannerOpen] = useState(false);
   const [tavilyKey, setTavilyKey] = useState(() => getTavilyKey());
   const [termuxUrl, setTermuxUrl] = useState(() => getRawApiBaseOverride());
   const [autoFallback, setAutoFallbackState] = useState(() => getAutoFallback());
@@ -1747,7 +1751,14 @@ export default function SettingsScreen({
           </button>
         </div>
 
-        <div className="flex gap-8 mt-8">
+        <div className="flex gap-8 mt-8" style={{ flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={() => setQrScannerOpen(true)}
+          >
+            <QrCode size={14} /> Scan QR Code
+          </button>
           <button
             type="button"
             className="btn btn-secondary btn-sm"
@@ -1927,17 +1938,30 @@ export default function SettingsScreen({
             disabled={testingVoice}
             onClick={() => {
               setTestingVoice(true);
+              const azureReady = isAzureSpeechConfigured();
+              let engineUsed = azureReady ? 'azure' : 'device';
+              let activeVoiceLabel = azSpeechCfg.voiceHost;
               speakSegment({
-                text: 'Welcome back! Notes by Bai neural study voice is ready.',
+                text: `Welcome back! Testing ${azSpeechCfg.voiceHost} voice in Notes by Bai.`,
                 speaker: 'Host',
                 rate: 1,
+                allowFallback: !azureReady,
+                onEngine: info => {
+                  engineUsed = info?.engine || engineUsed;
+                  if (info?.voice) activeVoiceLabel = info.voice;
+                },
                 onEnd: () => {
                   setTestingVoice(false);
-                  toast(isAzureSpeechConfigured() ? 'Azure Neural Voice played!' : 'Device voice played', { type: 'success' });
+                  toast(
+                    engineUsed === 'azure'
+                      ? `Azure Neural played (${activeVoiceLabel})!`
+                      : 'Device voice played',
+                    { type: 'success' }
+                  );
                 },
                 onError: err => {
                   setTestingVoice(false);
-                  toast(err?.message || 'Voice test failed', { type: 'error' });
+                  toast(err?.message || 'Voice test failed', { type: 'error', duration: 4800 });
                 },
               });
             }}
@@ -2158,6 +2182,30 @@ export default function SettingsScreen({
           }}
           onClose={() => setPinModal(null)}
         />
+      )}
+
+      {qrScannerOpen && (
+        <Suspense fallback={null}>
+          <QrScannerModal
+            open={qrScannerOpen}
+            onClose={() => setQrScannerOpen(false)}
+            onDetected={async rawCode => {
+              setQrScannerOpen(false);
+              try {
+                const rawTrim = String(rawCode || '').trim();
+                const payloadText =
+                  /^(?:BAIGIST:|https?:\/\/gist\.github\.com\/)/i.test(rawTrim)
+                    ? await fetchBaiDropGist(rawTrim)
+                    : rawTrim;
+                const res = await importNoteBaiBundle(payloadText);
+                toast(`Scanned & imported "${res.note.title}" into ${res.folder.name}!`, { type: 'success' });
+                onDataImported?.();
+              } catch (err) {
+                toast(`BaiDrop QR failed: ${err.message}`, { type: 'error' });
+              }
+            }}
+          />
+        </Suspense>
       )}
     </div>
   );

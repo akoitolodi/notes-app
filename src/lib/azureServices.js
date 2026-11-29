@@ -6,8 +6,10 @@
  *
  * Security & Resilience:
  * - Keys are stored strictly in on-device localStorage and NEVER synced to GitHub Gist backups.
+ * - Uses native CapacitorHttp on Android APK (zero CORS, zero WebView header stripping).
  * - Always falls back cleanly to on-device Native TTS or Vision LLM when offline or unconfigured.
  */
+import { Capacitor, CapacitorHttp } from '@capacitor/core';
 
 export const AZURE_SPEECH_KEY = 'aicn:azureSpeechKey';
 export const AZURE_SPEECH_REGION_KEY = 'aicn:azureSpeechRegion';
@@ -44,10 +46,19 @@ function writeLs(key, val) {
   }
 }
 
+/** Normalize friendly Azure region names ("East Asia", "Japan East") to canonical slug ("eastasia", "japaneast"). */
+export function normalizeAzureRegion(raw = '') {
+  const cleaned = String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '');
+  return cleaned || 'southeastasia';
+}
+
 export function getAzureSpeechConfig() {
   return {
     key: readLs(AZURE_SPEECH_KEY, '').trim(),
-    region: readLs(AZURE_SPEECH_REGION_KEY, 'southeastasia').trim() || 'southeastasia',
+    region: normalizeAzureRegion(readLs(AZURE_SPEECH_REGION_KEY, 'southeastasia')),
     voiceHost: readLs(AZURE_VOICE_HOST_KEY, 'en-PH-RosaNeural').trim() || 'en-PH-RosaNeural',
     voiceTutor: readLs(AZURE_VOICE_TUTOR_KEY, 'en-PH-JamesNeural').trim() || 'en-PH-JamesNeural',
   };
@@ -55,7 +66,7 @@ export function getAzureSpeechConfig() {
 
 export function saveAzureSpeechConfig(patch = {}) {
   if ('key' in patch) writeLs(AZURE_SPEECH_KEY, patch.key);
-  if ('region' in patch) writeLs(AZURE_SPEECH_REGION_KEY, patch.region || 'southeastasia');
+  if ('region' in patch) writeLs(AZURE_SPEECH_REGION_KEY, normalizeAzureRegion(patch.region));
   if ('voiceHost' in patch) writeLs(AZURE_VOICE_HOST_KEY, patch.voiceHost || 'en-PH-RosaNeural');
   if ('voiceTutor' in patch) writeLs(AZURE_VOICE_TUTOR_KEY, patch.voiceTutor || 'en-PH-JamesNeural');
   return getAzureSpeechConfig();
@@ -108,7 +119,7 @@ export function buildAzureSsml({ text = '', voice = 'en-PH-RosaNeural', rate = 1
   )}</prosody></voice></speak>`;
 }
 
-/** Synthesize MP3 audio via Azure Neural TTS REST API. */
+/** Synthesize MP3 audio via Azure Neural TTS REST API (uses CapacitorHttp natively on Android APK to bypass CORS). */
 export async function synthesizeAzureSpeech({
   text = '',
   speaker = 'Narrator',
@@ -126,20 +137,43 @@ export async function synthesizeAzureSpeech({
 
   const voice = /tutor|teacher|answer/i.test(String(speaker || '')) ? cfg.voiceTutor : cfg.voiceHost;
   const ssml = buildAzureSsml({ text: cleanText, voice, rate });
-  const region = String(cfg.region || 'southeastasia')
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9-]/g, '');
+  const region = normalizeAzureRegion(cfg.region);
   const url = `https://${region}.tts.speech.microsoft.com/cognitiveservices/v1`;
+  const headers = {
+    'Ocp-Apim-Subscription-Key': cfg.key,
+    'Content-Type': 'application/ssml+xml',
+    'X-Microsoft-OutputFormat': 'audio-24khz-48kbitrate-mono-mp3',
+  };
+
+  if (fetchImpl === fetch && Capacitor.isNativePlatform?.() && CapacitorHttp?.post) {
+    const res = await CapacitorHttp.post({
+      url,
+      headers: { ...headers, 'User-Agent': 'NotesByBai-Android' },
+      data: ssml,
+      responseType: 'arraybuffer',
+    });
+    if (res.status < 200 || res.status >= 300) {
+      const msg = typeof res.data === 'string' ? res.data : '';
+      return {
+        ok: false,
+        status: res.status,
+        error: msg || `Azure Speech HTTP ${res.status} (check Key & Region "${region}")`,
+      };
+    }
+    const base64Audio = typeof res.data === 'string' ? res.data.replace(/\s+/g, '') : '';
+    if (!base64Audio) {
+      return { ok: false, error: 'Azure Speech returned empty audio' };
+    }
+    return {
+      ok: true,
+      audioDataUrl: `data:audio/mpeg;base64,${base64Audio}`,
+      voice,
+    };
+  }
 
   const res = await fetchImpl(url, {
     method: 'POST',
-    headers: {
-      'Ocp-Apim-Subscription-Key': cfg.key,
-      'Content-Type': 'application/ssml+xml',
-      'X-Microsoft-OutputFormat': 'audio-24khz-48kbitrate-mono-mp3',
-      'User-Agent': 'NotesByBai-Android',
-    },
+    headers,
     body: ssml,
     signal,
   });
@@ -149,7 +183,7 @@ export async function synthesizeAzureSpeech({
     return {
       ok: false,
       status: res.status,
-      error: errText || `Azure Speech HTTP ${res.status}`,
+      error: errText || `Azure Speech HTTP ${res.status} (check Key & Region "${region}")`,
     };
   }
 
@@ -157,16 +191,22 @@ export async function synthesizeAzureSpeech({
   return { ok: true, blob, voice };
 }
 
-function dataUrlToUint8Array(dataUrl = '') {
-  const str = String(dataUrl || '');
+function extractRawBase64(dataUrl = '') {
+  const str = String(dataUrl || '').trim();
   const comma = str.indexOf(',');
-  const b64 = comma !== -1 ? str.slice(comma + 1) : str;
-  const bin = atob(b64);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) {
-    bytes[i] = bin.charCodeAt(i);
+  return (comma !== -1 ? str.slice(comma + 1) : str).replace(/\s+/g, '');
+}
+
+function getHeaderCI(headers, name) {
+  if (!headers) return '';
+  if (typeof headers.get === 'function') {
+    return headers.get(name) || headers.get(name.toLowerCase()) || '';
   }
-  return bytes;
+  const want = name.toLowerCase();
+  for (const [k, v] of Object.entries(headers)) {
+    if (String(k).toLowerCase() === want) return String(v || '');
+  }
+  return '';
 }
 
 function sleepMs(ms, signal = null) {
@@ -204,6 +244,7 @@ function extractLinesFromAzureAnalyzeResult(analyzeResult) {
 
 /**
  * Run Azure AI Document Intelligence (`prebuilt-read`) OCR on an image Data URL.
+ * Sends JSON `{ base64Source }` and uses CapacitorHttp on Android APK (zero CORS).
  * Automatically tries modern `/documentintelligence` API first, then legacy `/formrecognizer` on 404.
  */
 export async function ocrImageWithAzure(
@@ -214,26 +255,49 @@ export async function ocrImageWithAzure(
   if (!cfg?.key || !cfg?.endpoint) {
     throw new Error('Azure Document Intelligence is not configured');
   }
-  const bytes = dataUrlToUint8Array(imageDataUrl);
-  if (bytes.length === 0) throw new Error('Empty image bytes');
+  const base64Source = extractRawBase64(imageDataUrl);
+  if (!base64Source) throw new Error('Empty image bytes');
 
   const base = cfg.endpoint.replace(/\/+$/, '');
   const paths = [
     `${base}/documentintelligence/documentModels/prebuilt-read:analyze?api-version=2024-11-30`,
     `${base}/formrecognizer/documentModels/prebuilt-read:analyze?api-version=2023-07-31`,
   ];
+  const useNativeHttp = fetchImpl === fetch && Capacitor.isNativePlatform?.() && CapacitorHttp?.post;
 
   let opLoc = '';
   let lastStatus = 0;
   let lastBody = '';
   for (const url of paths) {
+    if (useNativeHttp) {
+      const startRes = await CapacitorHttp.post({
+        url,
+        headers: {
+          'Ocp-Apim-Subscription-Key': cfg.key,
+          'Content-Type': 'application/json',
+        },
+        data: { base64Source },
+      });
+      if (startRes.status === 404) {
+        lastStatus = 404;
+        continue;
+      }
+      if (startRes.status < 200 || startRes.status >= 300) {
+        lastStatus = startRes.status;
+        lastBody = typeof startRes.data === 'string' ? startRes.data : JSON.stringify(startRes.data || '');
+        throw new Error(`Azure OCR error ${lastStatus}: ${lastBody.slice(0, 140)}`);
+      }
+      opLoc = getHeaderCI(startRes.headers, 'operation-location');
+      break;
+    }
+
     const startRes = await fetchImpl(url, {
       method: 'POST',
       headers: {
         'Ocp-Apim-Subscription-Key': cfg.key,
-        'Content-Type': 'application/octet-stream',
+        'Content-Type': 'application/json',
       },
-      body: bytes,
+      body: JSON.stringify({ base64Source }),
       signal,
     });
     if (startRes.status === 404) {
@@ -245,10 +309,7 @@ export async function ocrImageWithAzure(
       lastBody = await startRes.text().catch(() => '');
       throw new Error(`Azure OCR error ${lastStatus}: ${lastBody.slice(0, 140)}`);
     }
-    opLoc =
-      startRes.headers?.get?.('operation-location') ||
-      startRes.headers?.get?.('Operation-Location') ||
-      '';
+    opLoc = getHeaderCI(startRes.headers, 'operation-location');
     break;
   }
 
@@ -258,15 +319,27 @@ export async function ocrImageWithAzure(
 
   for (let i = 0; i < 16; i++) {
     await sleepMs(pollIntervalMs, signal);
-    const pollRes = await fetchImpl(opLoc, {
-      method: 'GET',
-      headers: { 'Ocp-Apim-Subscription-Key': cfg.key },
-      signal,
-    });
-    if (!pollRes.ok) {
-      throw new Error(`Azure OCR poll failed (${pollRes.status})`);
+    let data = null;
+    if (useNativeHttp && CapacitorHttp?.get) {
+      const pollRes = await CapacitorHttp.get({
+        url: opLoc,
+        headers: { 'Ocp-Apim-Subscription-Key': cfg.key },
+      });
+      if (pollRes.status < 200 || pollRes.status >= 300) {
+        throw new Error(`Azure OCR poll failed (${pollRes.status})`);
+      }
+      data = typeof pollRes.data === 'string' ? JSON.parse(pollRes.data) : pollRes.data;
+    } else {
+      const pollRes = await fetchImpl(opLoc, {
+        method: 'GET',
+        headers: { 'Ocp-Apim-Subscription-Key': cfg.key },
+        signal,
+      });
+      if (!pollRes.ok) {
+        throw new Error(`Azure OCR poll failed (${pollRes.status})`);
+      }
+      data = await pollRes.json();
     }
-    const data = await pollRes.json();
     const st = String(data?.status || '').toLowerCase();
     if (st === 'succeeded') {
       return extractLinesFromAzureAnalyzeResult(data.analyzeResult);

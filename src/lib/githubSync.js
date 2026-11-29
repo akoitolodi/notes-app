@@ -363,8 +363,91 @@ export async function restoreCloudBackupFromGist({
     }
   }
 
+  // Restore Courses (mapping remote folderId -> local folderId)
+  const existingCourses = await db.courses.toArray().catch(() => []);
+  const courseByKey = new Set(
+    existingCourses.map(c => `${String(c.code || '').trim().toLowerCase()}::${String(c.name || '').trim().toLowerCase()}`)
+  );
+  const remoteToLocalCourse = new Map();
+  let restoredCourses = 0;
+  for (const rc of safe.courses || []) {
+    const ck = `${String(rc.code || '').trim().toLowerCase()}::${String(rc.name || '').trim().toLowerCase()}`;
+    const existingMatch = existingCourses.find(
+      c => `${String(c.code || '').trim().toLowerCase()}::${String(c.name || '').trim().toLowerCase()}` === ck
+    );
+    if (existingMatch) {
+      if (rc.id != null) remoteToLocalCourse.set(rc.id, existingMatch.id);
+      continue;
+    }
+    if (!courseByKey.has(ck)) {
+      const { id: oldCid, folderId: oldFid, ...rest } = rc;
+      const newCid = await db.courses
+        .add({
+          ...rest,
+          folderId: oldFid != null ? remoteToLocalFolder.get(oldFid) ?? null : null,
+        })
+        .catch(() => null);
+      if (newCid != null && oldCid != null) remoteToLocalCourse.set(oldCid, newCid);
+      courseByKey.add(ck);
+      restoredCourses += 1;
+    }
+  }
+
+  // Restore Syllabi, School Calendars, GEC Schedules & Custom Templates idempotently
+  if (Array.isArray(safe.syllabi) && safe.syllabi.length > 0) {
+    const curSyl = await db.syllabi.toArray().catch(() => []);
+    const sylKeys = new Set(curSyl.map(s => `${String(s.code || '').toLowerCase()}::${String(s.name || '').toLowerCase()}`));
+    for (const rs of safe.syllabi) {
+      const sk = `${String(rs.code || '').toLowerCase()}::${String(rs.name || '').toLowerCase()}`;
+      if (!sylKeys.has(sk)) {
+        const { id: _id, courseId: oldCid, folderId: oldFid, ...rest } = rs;
+        await db.syllabi
+          .add({
+            ...rest,
+            courseId: oldCid != null ? remoteToLocalCourse.get(oldCid) ?? null : null,
+            folderId: oldFid != null ? remoteToLocalFolder.get(oldFid) ?? null : null,
+          })
+          .catch(() => {});
+        sylKeys.add(sk);
+      }
+    }
+  }
+
+  if (Array.isArray(safe.schoolCalendars) && safe.schoolCalendars.length > 0) {
+    const curCals = await db.schoolCalendars.toArray().catch(() => []);
+    if (curCals.length === 0) {
+      for (const cal of safe.schoolCalendars) {
+        const { id: _id, ...rest } = cal;
+        await db.schoolCalendars.add(rest).catch(() => {});
+      }
+    }
+  }
+
+  if (Array.isArray(safe.gecSchedules) && safe.gecSchedules.length > 0) {
+    const curGec = await db.gecSchedules.toArray().catch(() => []);
+    if (curGec.length === 0) {
+      for (const gec of safe.gecSchedules) {
+        const { id: _id, ...rest } = gec;
+        await db.gecSchedules.add(rest).catch(() => {});
+      }
+    }
+  }
+
+  if (Array.isArray(safe.customTemplates) && safe.customTemplates.length > 0) {
+    const curTpls = await db.customTemplates.toArray().catch(() => []);
+    const tplNames = new Set(curTpls.map(t => String(t.name || '').trim().toLowerCase()));
+    for (const rt of safe.customTemplates) {
+      const tn = String(rt.name || '').trim().toLowerCase();
+      if (tn && !tplNames.has(tn)) {
+        const { id: _id, ...rest } = rt;
+        await db.customTemplates.add(rest).catch(() => {});
+        tplNames.add(tn);
+      }
+    }
+  }
+
   saveGithubConfig({ gistId: useGistId });
-  return { gistId: useGistId, restoredNotes, folderCount: safe.folders.length };
+  return { gistId: useGistId, restoredNotes, restoredCourses, folderCount: safe.folders.length };
 }
 
 /** Publish a single BaiDrop share bundle as a compact unlisted GitHub Gist (`BAIGIST:<id>`). */
