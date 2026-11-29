@@ -6,7 +6,7 @@
  * Taglish, then grade Clarity, Accuracy & Audience Fit and sync missed gaps
  * into DeepTutor Learner Memory.
  */
-import { useState, useRef } from 'react';
+import { useState, useRef, useEffect, useCallback } from 'react';
 import { Send, Award, RotateCcw, User, GraduationCap } from 'lucide-react';
 import { aiText, aiTextStream } from '../../lib/aiCore';
 import { recordLearningSignal } from '../../lib/learnerMemory';
@@ -16,7 +16,9 @@ import {
   getFeynmanPersona,
   getSavedFeynmanPrefs,
   saveFeynmanPrefs,
+  inferFeynmanTopicTitle,
   buildFeynmanOpeningMessage,
+  buildFeynmanOpeningPrompt,
   buildFeynmanSystemPrompt,
   buildFeynmanGradingPrompt,
   parseFeynmanGradeJson,
@@ -26,7 +28,7 @@ import { useDialog } from '../ui/DialogProvider';
 
 export default function FeynmanCoachTab({ note }) {
   const { toast, confirm } = useDialog();
-  const topicTitle = note?.title || 'this topic';
+  const topicTitle = inferFeynmanTopicTitle(note);
   const subject = note?.subject || 'General';
 
   const savedPrefs = useRef(getSavedFeynmanPrefs()).current;
@@ -47,11 +49,81 @@ export default function FeynmanCoachTab({ note }) {
   ]);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
+  const [openingLoading, setOpeningLoading] = useState(false);
   const [grading, setGrading] = useState(false);
   const [report, setReport] = useState(null);
   const abortRef = useRef(null);
+  const openerAbortRef = useRef(null);
 
   const userTurns = messages.filter(m => m.role === 'user').length;
+
+  const generateLiveOpening = useCallback(
+    async (targetPersonaId, targetLang) => {
+      const targetPersona = getFeynmanPersona(targetPersonaId);
+      const fallbackText = buildFeynmanOpeningMessage({
+        personaId: targetPersona.id,
+        lang: targetLang,
+        topicTitle,
+      });
+
+      openerAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      openerAbortRef.current = ctrl;
+
+      const noteBody = String(note?.body || '').trim();
+      const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
+      if (!isOnline || noteBody.length < 15) {
+        setMessages([{ role: 'assistant', content: fallbackText }]);
+        setOpeningLoading(false);
+        return;
+      }
+
+      setOpeningLoading(true);
+      setMessages([{ role: 'assistant', content: `${targetPersona.name} is reading your note…` }]);
+
+      try {
+        const live = await aiTextStream({
+          system: buildFeynmanOpeningPrompt({
+            personaId: targetPersona.id,
+            lang: targetLang,
+            topicTitle,
+            subject,
+            noteContext: noteBody,
+          }),
+          user: 'Start a fresh, specific opening question based on the note now.',
+          maxTokens: 160,
+          task: 'fast',
+          signal: ctrl.signal,
+          onToken: partial => {
+            if (ctrl.signal.aborted || !partial) return;
+            setMessages([{ role: 'assistant', content: partial }]);
+          },
+        });
+        if (!ctrl.signal.aborted) {
+          setMessages([{ role: 'assistant', content: live?.trim() || fallbackText }]);
+        }
+      } catch (err) {
+        if (!ctrl.signal.aborted && !err?.isCancelled) {
+          setMessages([{ role: 'assistant', content: fallbackText }]);
+        }
+      } finally {
+        if (!ctrl.signal.aborted) {
+          setOpeningLoading(false);
+        }
+      }
+    },
+    [note?.body, subject, topicTitle]
+  );
+
+  // Auto-generate a fresh topic-grounded opener when Teach AI opens or note switches
+  useEffect(() => {
+    generateLiveOpening(personaId, lang);
+    return () => {
+      openerAbortRef.current?.abort();
+      abortRef.current?.abort();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [note?.id]);
 
   const applyPersonaOrLangSwitch = async (nextPersonaId, nextLang) => {
     if (nextPersonaId === personaId && nextLang === lang) return;
@@ -71,19 +143,10 @@ export default function FeynmanCoachTab({ note }) {
     setPersonaId(targetPersona.id);
     setLang(nextLang);
     saveFeynmanPrefs({ personaId: targetPersona.id, lang: nextLang });
-    setMessages([
-      {
-        role: 'assistant',
-        content: buildFeynmanOpeningMessage({
-          personaId: targetPersona.id,
-          lang: nextLang,
-          topicTitle,
-        }),
-      },
-    ]);
     setInput('');
     setReport(null);
     setBusy(false);
+    generateLiveOpening(targetPersona.id, nextLang);
   };
 
   const handleSend = async e => {
@@ -184,15 +247,10 @@ export default function FeynmanCoachTab({ note }) {
 
   const handleReset = () => {
     abortRef.current?.abort();
-    setMessages([
-      {
-        role: 'assistant',
-        content: buildFeynmanOpeningMessage({ personaId, lang, topicTitle }),
-      },
-    ]);
     setInput('');
     setReport(null);
     setBusy(false);
+    generateLiveOpening(personaId, lang);
   };
 
   return (

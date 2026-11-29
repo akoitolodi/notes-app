@@ -6,6 +6,7 @@ import { aiText, createAbortController } from './aiCore';
 import { getTavilyKey } from './aiConfig';
 import { ocrImage } from './aiFeatures';
 import { extractDocument, titleFromFilename } from './docImporter';
+import { recoverTruncatedJsonEvents } from './imageTileOcr';
 import { searchWikipedia, searchOpenAlex } from './research';
 import { recordLearningSignal } from './learnerMemory';
 import {
@@ -332,7 +333,162 @@ export function normalizeSyllabusData(rawParsed, fallbackTitle = 'Course Syllabu
   };
 }
 
-/** Deep AI Syllabus Analysis (task: 'syllabus'). */
+function tryParseSyllabusJson(raw) {
+  if (!raw || typeof raw !== 'string') return null;
+  try {
+    const obj = parseJsonObject(raw);
+    if (obj && typeof obj === 'object' && Array.isArray(obj.topics) && obj.topics.length > 0) {
+      return obj;
+    }
+  } catch {
+    // Fall through to truncated-JSON array recovery
+  }
+  const recovered = recoverTruncatedJsonEvents(raw, 'topics');
+  if (recovered && Array.isArray(recovered.topics) && recovered.topics.length > 0) {
+    return recovered;
+  }
+  return null;
+}
+
+const BOILERPLATE_SECTION_RE =
+  /^(?:#{1,4}\s*)?(?:university|college|school)?\s*(?:vision|mission|core\s+values|institutional\s+learning\s+outcomes|program\s+educational\s+objectives|graduate\s+attributes|classroom\s+polic(?:y|ies)|attendance\s+polic(?:y|ies)|netiquette|references?|bibliography|suggested\s+readings?)\b/i;
+const HIGH_VALUE_SECTION_RE =
+  /(?:course\s+outline|course\s+content|weekly\s+(?:plan|schedule|topics)|learning\s+plan|schedule\s+of\s+topics|instructional\s+plan|grading\s+(?:system|criteria|breakdown)|course\s+requirements?|prelim|midterm|finals?|^(?:#{1,4}\s*)?(?:week|wk|module|unit|lesson|chapter)\s*\d+)/i;
+
+/**
+ * Smartly condense heavy OBE university syllabi to fit free-tier context windows while
+ * preserving Course Info, Grading Breakdown, and the entire Weekly Course Outline.
+ */
+export function condenseSyllabusText(rawText, maxChars = 14000) {
+  const clean = String(rawText || '').replace(/\r\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  if (clean.length <= maxChars) return clean;
+
+  const lines = clean.split('\n');
+  const headParts = [];
+  let headLen = 0;
+  let splitIdx = 0;
+  for (let i = 0; i < lines.length && headLen < 1800; i++) {
+    headParts.push(lines[i]);
+    headLen += lines[i].length + 1;
+    splitIdx = i + 1;
+  }
+
+  const kept = [...headParts];
+  let skippingBoilerplate = false;
+  for (let i = splitIdx; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+
+    if (HIGH_VALUE_SECTION_RE.test(trimmed)) {
+      skippingBoilerplate = false;
+      kept.push(line);
+      continue;
+    }
+    if (BOILERPLATE_SECTION_RE.test(trimmed)) {
+      skippingBoilerplate = true;
+      continue;
+    }
+    if (!skippingBoilerplate) {
+      kept.push(line);
+    }
+  }
+
+  const condensed = kept.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  if (condensed.length <= maxChars) return condensed;
+
+  // Still longer than budget: prioritize outline/weekly lines from the first high-value marker onward
+  const outlineIdx = condensed.search(HIGH_VALUE_SECTION_RE);
+  if (outlineIdx > 1200) {
+    const header = condensed.slice(0, 1800);
+    const bodyBudget = Math.max(2000, maxChars - header.length - 32);
+    return `${header}\n\n[...Course Outline...]\n${condensed.slice(outlineIdx, outlineIdx + bodyBudget)}`;
+  }
+  return condensed.slice(0, maxChars);
+}
+
+/** Deterministic offline parser for Week/Module/Unit outlines when AI output is truncated or offline. */
+export function parseSyllabusOutlineOffline(rawText, fallbackTitle = 'Course Syllabus') {
+  const clean = String(rawText || '').replace(/\r\n/g, '\n');
+  const lines = clean.split('\n').map(l => l.trim()).filter(Boolean);
+
+  let code = '';
+  let name = String(fallbackTitle || '').trim();
+  for (const l of lines.slice(0, 15)) {
+    const cm = /\b([A-Z]{2,6}\s*[-–]?\s*\d{2,4}[A-Z]?)\b/.exec(l);
+    if (cm && !code) {
+      code = cm[1].replace(/\s+/g, ' ').trim();
+      const rest = l.replace(cm[0], '').replace(/^[:\-–|\s]+|[:\-–|\s]+$/g, '').trim();
+      if (rest && rest.length >= 4 && (!name || name === 'Course Syllabus')) {
+        name = rest.slice(0, 80);
+      }
+      break;
+    }
+  }
+
+  const topicMap = new Map();
+  const weekRe = /^(?:[-*•]\s*)?(?:week|wk)\s*(\d{1,2})(?:\s*[-–]\s*(\d{1,2}))?\s*[:\-–|.\s]+(.+)$/i;
+  const modRe = /^(?:#{1,4}\s*|[-*•]\s*)?(?:module|unit|lesson|chapter|topic)\s*(\d{1,2})\s*[:\-–|.\s]+(.+)$/i;
+  const gradingWeights = [];
+  const gradeRe = /\b(prelims?|midterms?|finals?|quizzes?|assignments?|projects?|recitation|laboratory|lab|attendance|class\s+standing)\s*[:\-–\s]+(\d{1,3})\s*%/i;
+
+  let curModule = 'Module 1';
+  let seqWeek = 1;
+  for (const line of lines) {
+    const gm = gradeRe.exec(line);
+    if (gm && gradingWeights.length < 8) {
+      const weight = Math.min(100, Number(gm[2]) || 0);
+      if (weight > 0) gradingWeights.push({ label: gm[1].trim(), weight });
+    }
+
+    const mm = modRe.exec(line);
+    if (mm) {
+      const mNum = Number(mm[1]) || 1;
+      const title = mm[2].replace(/\*\*/g, '').replace(/\|.*$/, '').trim();
+      if (title.length >= 3 && !/hours|outcomes|assessment/i.test(title.slice(0, 18))) {
+        curModule = `Module ${mNum}`;
+        const key = title.toLowerCase().slice(0, 48);
+        if (!topicMap.has(key)) {
+          topicMap.set(key, {
+            week: seqWeek++,
+            module: curModule,
+            title: title.slice(0, 96),
+          });
+        }
+      }
+      continue;
+    }
+
+    const wm = weekRe.exec(line);
+    if (wm) {
+      const wNum = Number(wm[1]) || seqWeek;
+      const title = wm[3].replace(/\*\*/g, '').replace(/\|.*$/, '').trim();
+      if (title.length >= 3 && !/topics?|activities|outcomes|assessment/i.test(title.toLowerCase())) {
+        const key = `${wNum}:${title.toLowerCase().slice(0, 40)}`;
+        if (!topicMap.has(key)) {
+          topicMap.set(key, {
+            week: wNum,
+            module: curModule,
+            title: title.slice(0, 96),
+          });
+        }
+        seqWeek = Math.max(seqWeek, wNum + 1);
+      }
+    }
+  }
+
+  return normalizeSyllabusData(
+    {
+      code,
+      name: name || fallbackTitle || 'Course Syllabus',
+      gradingWeights,
+      topics: [...topicMap.values()].slice(0, 24),
+    },
+    fallbackTitle || 'Course Syllabus'
+  );
+}
+
+/** Deep AI Syllabus Analysis with multi-pass resilience for heavy university syllabi (task: 'syllabus'). */
 export async function analyzeSyllabusWithAI({
   rawText,
   courseHint = '',
@@ -341,6 +497,7 @@ export async function analyzeSyllabusWithAI({
 } = {}) {
   const clean = String(rawText || '').trim();
   if (!clean) throw new Error('Syllabus text is empty.');
+  const condensed = condenseSyllabusText(clean, 14000);
   onStatus?.('Analyzing full semester syllabus structure…');
 
   const sys = `You are an expert academic curriculum architect. Read the ENTIRE course syllabus and extract a complete, accurate semester roadmap.
@@ -379,21 +536,69 @@ OUTPUT ONLY VALID JSON:
   ]
 }`;
 
-  const raw = await aiText({
-    system: sys,
-    user: `${courseHint ? `Course Hint: ${courseHint}\n\n` : ''}SYLLABUS TEXT:\n---\n${clean.slice(0, 16000)}\n---`,
-    maxTokens: 4500,
-    timeoutMs: 240000,
-    task: 'syllabus',
-    signal,
-  });
+  const userBody = `${courseHint ? `Course Hint: ${courseHint}\n\n` : ''}SYLLABUS TEXT:\n---\n${condensed}\n---`;
+  let firstErr = null;
+  let parsed = null;
 
-  const parsed = parseJsonObject(raw);
-  const normalized = normalizeSyllabusData(parsed, courseHint || 'Course Syllabus');
-  if (normalized.topics.length === 0) {
-    throw new Error('Could not extract topics from this syllabus. Try pasting the weekly outline section.');
+  try {
+    const raw = await aiText({
+      system: sys,
+      user: userBody,
+      maxTokens: 5000,
+      timeoutMs: 240000,
+      task: 'syllabus',
+      signal,
+    });
+    parsed = tryParseSyllabusJson(raw);
+  } catch (err) {
+    if (err?.isCancelled) throw err;
+    firstErr = err;
   }
-  return normalized;
+
+  // Pass 2: Compact Schema retry if heavy syllabus timed out / truncated / failed
+  if (!parsed || !Array.isArray(parsed.topics) || parsed.topics.length === 0) {
+    onStatus?.('Heavy syllabus detected — retrying compact topic extraction…');
+    try {
+      const compactSys = `Extract ONLY valid JSON for this course syllabus (no markdown fences). Keep descriptions short so every week/module fits:
+{
+  "code": "CS 201",
+  "name": "Course Title",
+  "domain": "computer-science",
+  "overview": "Short summary",
+  "gradingWeights": [{"label": "Midterm", "weight": 30}],
+  "assessments": [{"title": "Midterm Exam", "type": "exam", "week": 9}],
+  "topics": [{"week": 1, "module": "Module 1", "title": "Topic Title", "practicalGoal": "Short practice task"}]
+}`;
+      const rawCompact = await aiText({
+        system: compactSys,
+        user: `${courseHint ? `Course Hint: ${courseHint}\n\n` : ''}CONDENSED SYLLABUS:\n${condensed.slice(0, 9500)}`,
+        maxTokens: 3200,
+        timeoutMs: 180000,
+        task: 'fast',
+        signal,
+      });
+      parsed = tryParseSyllabusJson(rawCompact);
+    } catch (err) {
+      if (err?.isCancelled) throw err;
+      firstErr = firstErr || err;
+    }
+  }
+
+  if (parsed && Array.isArray(parsed.topics) && parsed.topics.length > 0) {
+    const normalized = normalizeSyllabusData(parsed, courseHint || 'Course Syllabus');
+    if (normalized.topics.length > 0) return normalized;
+  }
+
+  // Pass 3: Deterministic Offline Week/Module Outline Recovery
+  const offlineFallback = parseSyllabusOutlineOffline(clean, courseHint || 'Course Syllabus');
+  if (offlineFallback.topics.length >= 2) {
+    return offlineFallback;
+  }
+
+  if (firstErr && /resolve host|network|failed to fetch|timed out|401|403|429/i.test(String(firstErr.message || ''))) {
+    throw firstErr;
+  }
+  throw new Error('Could not extract topics from this syllabus. Try pasting the weekly outline section.');
 }
 
 const STOP_WORDS = new Set([
@@ -1022,20 +1227,23 @@ const SYLLABUS_DETECT_RE =
 /** Return true if a course material or note looks like a course syllabus / outline. */
 export function detectSyllabusMaterial(item) {
   if (!item) return false;
-  const hay = `${item.title || ''} ${item.fileName || ''} ${String(item.text || item.rawMarkdown || item.body || '').slice(0, 600)}`;
+  const hay = `${item.title || ''} ${item.fileName || ''} ${String(
+    item.extractedText || item.text || item.rawMarkdown || item.body || ''
+  ).slice(0, 700)}`;
   return SYLLABUS_DETECT_RE.test(hay);
 }
 
 /**
- * Scan the user's already-imported courses, courseMaterials, and non-vault notes in Notes by Bai
+ * Scan the user's already-imported courses, courseMaterials (+ materialChunks), and non-vault notes in Notes by Bai
  * so AI Syllabus Studio can generate a semester roadmap directly without re-fetching Canvas.
  */
 export function scanLocalCoursesForSyllabus({
   courses = [],
   materials = [],
+  materialChunks = [],
   notes = [],
   folders = [],
-  maxChars = 14000,
+  maxChars = 22000,
 } = {}) {
   const lockedFolderIds = new Set(
     (folders || [])
@@ -1047,6 +1255,14 @@ export function scanLocalCoursesForSyllabus({
     n => n && !n.trashed && n.mode !== 'vault' && !lockedFolderIds.has(n.folderId)
   );
   const activeCourses = (courses || []).filter(c => c && !c.archived);
+
+  // Build fallback material chunk index when extractedText isn't inline
+  const chunksByMatId = new Map();
+  for (const ch of materialChunks || []) {
+    if (!ch || ch.materialId == null) continue;
+    if (!chunksByMatId.has(ch.materialId)) chunksByMatId.set(ch.materialId, []);
+    chunksByMatId.get(ch.materialId).push(String(ch.text || ''));
+  }
 
   return activeCourses.map(course => {
     const cMats = (materials || []).filter(m => m && m.courseId === course.id);
@@ -1061,7 +1277,13 @@ export function scanLocalCoursesForSyllabus({
       return (codeNorm && subj === codeNorm) || (nameNorm && subj === nameNorm) || (nickNorm && subj === nickNorm);
     });
 
-    const syllabusMats = cMats.filter(detectSyllabusMaterial);
+    const getMatText = m => {
+      const direct = String(m.extractedText || m.rawMarkdown || m.text || '').trim();
+      if (direct) return direct;
+      return (chunksByMatId.get(m.id) || []).join('\n\n').trim();
+    };
+
+    const syllabusMats = cMats.filter(m => detectSyllabusMaterial({ ...m, extractedText: getMatText(m) }));
     const syllabusNotes = cNotes.filter(detectSyllabusMaterial);
     const syllabusDetected = syllabusMats.length > 0 || syllabusNotes.length > 0;
     const syllabusFileTitle =
@@ -1071,15 +1293,19 @@ export function scanLocalCoursesForSyllabus({
       `Course: ${course.code ? `${course.code} — ` : ''}${course.name || course.nickname || 'Course'}`,
     ];
 
-    // Prioritize explicitly detected syllabus documents first
+    // Prioritize explicitly detected syllabus documents first and condense smartly (keeps full Weekly Outline!)
     const orderedMats = [
       ...syllabusMats,
       ...cMats.filter(m => !syllabusMats.includes(m)),
     ];
     for (const m of orderedMats) {
-      const mText = String(m.rawMarkdown || m.text || '').trim();
+      const mText = getMatText(m);
       const label = m.title || m.fileName || 'Material';
-      parts.push(`[Course File: ${label}]\n${mText ? mText.slice(0, 5000) : label}`);
+      const isSyl = syllabusMats.includes(m);
+      const bodySlice = mText
+        ? condenseSyllabusText(mText, isSyl ? 18000 : 4000)
+        : label;
+      parts.push(`[Course File: ${label}]\n${bodySlice}`);
     }
 
     const orderedNotes = [
@@ -1088,7 +1314,7 @@ export function scanLocalCoursesForSyllabus({
     ];
     for (const n of orderedNotes) {
       const nBody = String(n.body || '').trim();
-      parts.push(`[Note: ${n.title || 'Untitled'}]\n${nBody.slice(0, 1200)}`);
+      parts.push(`[Note: ${n.title || 'Untitled'}]\n${nBody.slice(0, 1400)}`);
     }
 
     const combinedText = parts.join('\n\n').slice(0, maxChars);

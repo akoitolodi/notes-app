@@ -551,7 +551,10 @@ function buildHttpError(status, body) {
 
 /** Build endpoint URL & auth headers cleanly for standard OpenAI-compatible OR Azure OpenAI / Foundry endpoints. */
 export function buildProviderChatRequest(candidate = {}) {
-  const rawBase = String(candidate.baseUrl || '').trim().replace(/\/+$/, '');
+  let rawBase = String(candidate.baseUrl || '').trim().replace(/\/+$/, '');
+  if (/^https?:\/\/models\.inference\.ai\.azure\.com/i.test(rawBase)) {
+    rawBase = 'https://models.github.ai/inference';
+  }
   const key = String(candidate.key || '').trim();
   const isAzureDeployment =
     /\.openai\.azure\.com|\.cognitiveservices\.azure\.com/i.test(rawBase) &&

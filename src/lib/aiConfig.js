@@ -197,7 +197,7 @@ export const PROVIDERS = {
     name: 'GitHub Models',
     badge: 'Free w/ GitHub',
     free: true,
-    baseUrl: 'https://models.inference.ai.azure.com',
+    baseUrl: 'https://models.github.ai/inference',
     fastModel: 'gpt-4o-mini',
     defaultModel: 'gpt-4.1-mini',
     codeModel: 'gpt-4.1-mini',
@@ -368,6 +368,10 @@ export function getDirectConfig() {
       localStorage.setItem(REASON_KEY, preset.reasonModel || '');
     } else {
       baseUrl = localStorage.getItem(BASEURL_KEY) || preset.baseUrl;
+      if (/models\.inference\.ai\.azure\.com/i.test(baseUrl)) {
+        baseUrl = 'https://models.github.ai/inference';
+        localStorage.setItem(BASEURL_KEY, baseUrl);
+      }
       model = localStorage.getItem(MODEL_KEY) || preset.defaultModel;
     }
   } catch {

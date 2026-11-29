@@ -13,7 +13,18 @@ import {
 import { dedupeOcrLines } from '../src/lib/imageTileOcr';
 import { resolveAnnouncementCourse } from '../src/lib/announcementSchedule';
 import { matchCanvasCourseToLocal, filterCanvasCoursesByTerm } from '../src/lib/canvasFiles';
-import { detectSyllabusMaterial, scanLocalCoursesForSyllabus } from '../src/lib/syllabusEngine';
+import {
+  detectSyllabusMaterial,
+  scanLocalCoursesForSyllabus,
+  condenseSyllabusText,
+  parseSyllabusOutlineOffline,
+} from '../src/lib/syllabusEngine';
+import {
+  inferFeynmanTopicTitle,
+  buildFeynmanOpeningMessage,
+  buildFeynmanOpeningPrompt,
+} from '../src/lib/feynmanPersonas';
+import { normalizeMnemonicItems, MNEMONIC_STYLES } from '../src/lib/aiFeatures';
 import {
   normalizeAzureRegion,
   buildAzureSsml,
@@ -323,21 +334,21 @@ describe('v3.0.0 — 5. GitHub Gist Cloud Backup, Vault Exclusion & In-App Updat
   });
 
   it('compareSemver & checkForAppUpdate detect newer GitHub release APK accurately', async () => {
-    expect(APP_VERSION).toBe('3.1.0');
-    expect(compareSemver('3.1.0', '3.0.0')).toBe(1);
-    expect(compareSemver('3.0.0', '3.1.0')).toBe(-1);
-    expect(compareSemver('v3.1.0', '3.1.0')).toBe(0);
+    expect(APP_VERSION).toBe('3.2.0');
+    expect(compareSemver('3.2.0', '3.1.0')).toBe(1);
+    expect(compareSemver('3.1.0', '3.2.0')).toBe(-1);
+    expect(compareSemver('v3.2.0', '3.2.0')).toBe(0);
 
     const upd = await checkForAppUpdate({
-      currentVersion: '3.0.0',
+      currentVersion: '3.1.0',
       fetchImpl: async () => ({
         ok: true,
         json: async () => ({
-          tag_name: 'v3.1.0',
-          name: 'Notes by Bai v3.1.0',
-          body: 'Bug Hunt & Student Pack Release',
-          html_url: 'https://github.com/akoitolodi/notes-app/releases/tag/v3.1.0',
-          assets: [{ name: 'Notes-by-Bai-v3.1.0.apk', browser_download_url: 'https://example.com/app.apk' }],
+          tag_name: 'v3.2.0',
+          name: 'Notes by Bai v3.2.0',
+          body: 'Heavy Syllabus, Live Teach AI & Smart Mnemonics',
+          html_url: 'https://github.com/akoitolodi/notes-app/releases/tag/v3.2.0',
+          assets: [{ name: 'Notes-by-Bai-v3.2.0.apk', browser_download_url: 'https://example.com/app.apk' }],
         }),
       }),
     });
@@ -393,6 +404,91 @@ describe('v3.1.0 — 7. Azure Region/Feedback, BaiDrop Phone-to-Phone, Onboardin
     expect(manifest).toContain('application/json');
 
     expect(typeof speakSegment).toBe('function');
+  });
+});
+
+describe('v3.2.0 — 8. GitHub Models Endpoint, Heavy Syllabus, Live Teach AI & Smart Mnemonics', () => {
+  it('migrates retired models.inference.ai.azure.com endpoint to models.github.ai/inference', () => {
+    expect(PROVIDERS.github.baseUrl).toBe('https://models.github.ai/inference');
+    const migrated = buildProviderChatRequest({
+      providerId: 'github',
+      baseUrl: 'https://models.inference.ai.azure.com',
+      key: 'ghp_123',
+    });
+    expect(migrated.url).toBe('https://models.github.ai/inference/chat/completions');
+    expect(migrated.headers.Authorization).toBe('Bearer ghp_123');
+  });
+
+  it('scanLocalCoursesForSyllabus reads db extractedText + materialChunks and condenses heavy OBE syllabi cleanly', () => {
+    const boilerplate = 'University Vision: ' + 'Excellence and service. '.repeat(250);
+    const heavyOutline =
+      '\nCourse Outline\nWeek 1: OSI Reference Model & TCP/IP Layers\nWeek 2: IPv4 Subnetting & CIDR\nMidterm: 30%\nFinals: 40%';
+    const fullText = `NET 101A Networking 1 Syllabus\n${boilerplate}${heavyOutline}`;
+
+    const scanned = scanLocalCoursesForSyllabus({
+      courses: [{ id: 1, code: 'NET 101A', name: 'Networking 1', archived: false }],
+      materials: [{ id: 55, courseId: 1, title: 'NET101 syllabus', extractedText: '' }],
+      materialChunks: [{ materialId: 55, text: fullText }],
+      notes: [],
+      folders: [],
+    });
+    expect(scanned[0].syllabusDetected).toBe(true);
+    expect(scanned[0].combinedText).toContain('OSI Reference Model');
+    expect(scanned[0].combinedText).toContain('IPv4 Subnetting');
+
+    const condensed = condenseSyllabusText(fullText, 3000);
+    expect(condensed.length).toBeLessThanOrEqual(3000);
+    expect(condensed).toContain('OSI Reference Model');
+
+    const offline = parseSyllabusOutlineOffline(fullText, 'NET 101A');
+    expect(offline.code).toBe('NET 101A');
+    expect(offline.topics.length).toBeGreaterThanOrEqual(2);
+    expect(offline.gradingWeights.some(g => g.weight === 30)).toBe(true);
+  });
+
+  it('infers Teach AI topic from headings on untitled notes and builds fresh note-grounded prompts', () => {
+    expect(inferFeynmanTopicTitle({ title: '', body: '## OSI Layers\nLayer 1 Physical...', subject: 'NET' })).toBe(
+      'OSI Layers'
+    );
+    expect(inferFeynmanTopicTitle({ title: 'Untitled Note', body: 'Thermodynamics checks heat transfer', subject: 'Physics' })).toBe(
+      'Thermodynamics checks heat transfer'
+    );
+
+    const p = buildFeynmanOpeningPrompt({
+      personaId: 'close-friend',
+      lang: 'taglish',
+      topicTitle: 'Heat Clothing Rules',
+      noteContext: 'Wear white cotton instead of black wool in hot weather.',
+      variationSeed: 1,
+    });
+    expect(p).toContain('Heat Clothing Rules');
+    expect(p).toContain('white cotton');
+    expect(p).toContain('Taglish');
+
+    const o0 = buildFeynmanOpeningMessage({ personaId: 'close-friend', lang: 'en', topicTitle: 'OSI Model', seed: 0 });
+    const o1 = buildFeynmanOpeningMessage({ personaId: 'close-friend', lang: 'en', topicTitle: 'OSI Model', seed: 1 });
+    expect(o0).not.toBe(o1);
+  });
+
+  it('normalizes structured Smart Mnemonics and preserves legacy hooks cleanly', () => {
+    expect(MNEMONIC_STYLES.length).toBe(4);
+    const norm = normalizeMnemonicItems([
+      {
+        term: 'Hot Weather Fabrics',
+        method: 'Acronym',
+        trigger: 'L-C Cool, B-D Hot',
+        breakdown: 'Linen & Cotton breathe; Black & Denim trap heat.',
+        cue: 'Which natural fabrics stay coolest?',
+      },
+      {
+        term: 'Legacy Term',
+        hook: 'Old-style one-liner hook',
+      },
+    ]);
+    expect(norm.length).toBe(2);
+    expect(norm[0].method).toBe('Acronym');
+    expect(norm[0].trigger).toBe('L-C Cool, B-D Hot');
+    expect(norm[1].trigger).toBe('Old-style one-liner hook');
   });
 });
 

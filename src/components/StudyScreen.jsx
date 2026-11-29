@@ -24,6 +24,7 @@ import {
   FileSpreadsheet,
 } from 'lucide-react';
 import {
+  MNEMONIC_STYLES,
   generateCloze,
   generateMnemonics,
   analyzeWeakness,
@@ -367,50 +368,149 @@ function FeynmanCoach({ note }) {
   );
 }
 
-function MnemonicsSection({ mnemonics, busy, onGenerate }) {
-  if (!mnemonics && !busy) {
-    return (
-      <div className="explanation-card">
-        <div style={{ fontSize: 15, fontWeight: 600, marginBottom: 6 }}>Memory Hooks & Mnemonics</div>
-        <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginBottom: 12 }}>
-          Turn key terms and lists in this note into memorable acronyms and hooks.
-        </div>
-        <button type="button" className="btn btn-secondary w-full" onClick={onGenerate}>
-          <Brain size={17} /> Generate mnemonics
-        </button>
-      </div>
-    );
-  }
+function MnemonicsSection({
+  mnemonics,
+  busy,
+  style,
+  onStyleChange,
+  onGenerate,
+  onSaveCard,
+}) {
+  const [testMode, setTestMode] = useState(false);
+  const [revealedIdx, setRevealedIdx] = useState({});
+  const [savedIdx, setSavedIdx] = useState({});
+
+  const toggleReveal = idx => setRevealedIdx(prev => ({ ...prev, [idx]: !prev[idx] }));
 
   return (
     <div className="explanation-card">
-      <div className="flex justify-between items-center" style={{ marginBottom: 10 }}>
-        <span style={{ fontSize: 15, fontWeight: 600 }}>Mnemonics</span>
-        {!busy && (
-          <button type="button" className="btn btn-secondary btn-sm" onClick={onGenerate}>
-            <RotateCw size={13} /> Regenerate
-          </button>
+      <div className="flex justify-between items-center gap-8" style={{ marginBottom: 6, flexWrap: 'wrap' }}>
+        <div className="flex items-center gap-6" style={{ fontSize: 15, fontWeight: 700 }}>
+          <Brain size={17} style={{ color: 'var(--accent-ink)' }} /> Smart Memory Hooks
+        </div>
+        {mnemonics && !busy && (
+          <div className="flex items-center gap-6">
+            <button
+              type="button"
+              className={`row-action-chip${testMode ? ' active-chip' : ''}`}
+              onClick={() => {
+                setTestMode(t => !t);
+                setRevealedIdx({});
+              }}
+            >
+              {testMode ? <EyeOff size={12} /> : <Eye size={12} />} {testMode ? 'Testing' : 'Test Recall'}
+            </button>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => onGenerate(style)}>
+              <RotateCw size={13} /> Regenerate
+            </button>
+          </div>
         )}
       </div>
-      {busy ? (
-        <div className="scan-indicator" style={{ padding: '6px 0' }}>
-          <span className="spinner" /> Creating memory hooks…
+
+      <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginBottom: 8 }}>
+        Acronyms, Taglish triggers &amp; exam analogies — zero filler rhymes.
+      </div>
+
+      {/* Style Picker Chips */}
+      <div className="flex gap-6" style={{ flexWrap: 'wrap', marginBottom: 10 }}>
+        {MNEMONIC_STYLES.map(st => (
+          <button
+            key={st.id}
+            type="button"
+            disabled={busy}
+            className={`row-action-chip${style === st.id ? ' active-chip' : ''}`}
+            onClick={() => onStyleChange(st.id)}
+          >
+            {st.label}
+          </button>
+        ))}
+      </div>
+
+      {!mnemonics && !busy ? (
+        <button type="button" className="btn btn-secondary w-full" onClick={() => onGenerate(style)}>
+          <Brain size={17} /> Generate Smart Mnemonics
+        </button>
+      ) : busy ? (
+        <div className="scan-indicator" style={{ padding: '10px 0' }}>
+          <span className="spinner" /> Crafting high-retention memory hooks…
         </div>
       ) : (
-        (mnemonics || []).map((m, i) => (
-          <div
-            key={i}
-            style={{
-              padding: '8px 0',
-              borderBottom: i < mnemonics.length - 1 ? '0.5px solid var(--divider)' : 'none',
-            }}
-          >
-            <div style={{ fontWeight: 600, fontSize: 14, marginBottom: 3 }}>{m.term}</div>
-            <div style={{ fontSize: 14, color: 'var(--accent-ink)', lineHeight: 1.45 }}>
-              {m.hook}
-            </div>
-          </div>
-        ))
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
+          {(mnemonics || []).map((m, i) => {
+            const trigger = m.trigger || m.hook || '';
+            const breakdown = m.breakdown || '';
+            const hidden = testMode && !revealedIdx[i];
+            const isSaved = Boolean(savedIdx[i]);
+            return (
+              <div key={i} className="mn-card">
+                <div className="flex items-start justify-between gap-8">
+                  <div style={{ fontWeight: 700, fontSize: 14, color: 'var(--text)', flex: 1 }}>
+                    {m.term}
+                  </div>
+                  {m.method && <span className="mn-method-pill">{m.method}</span>}
+                </div>
+
+                {m.cue && testMode && (
+                  <div className="mn-cue-line">
+                    <strong>Recall cue:</strong> {m.cue}
+                  </div>
+                )}
+
+                {hidden ? (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm mt-6"
+                    style={{ alignSelf: 'flex-start' }}
+                    onClick={() => toggleReveal(i)}
+                  >
+                    <Eye size={13} /> Reveal Trigger &amp; Breakdown
+                  </button>
+                ) : (
+                  <>
+                    {trigger && <div className="mn-trigger-box">{trigger}</div>}
+                    {breakdown && breakdown !== trigger && (
+                      <div style={{ fontSize: 13, color: 'var(--text-secondary)', lineHeight: 1.45, marginTop: 4 }}>
+                        {breakdown}
+                      </div>
+                    )}
+                    {testMode && (
+                      <button
+                        type="button"
+                        className="row-action-chip mt-6"
+                        style={{ alignSelf: 'flex-start' }}
+                        onClick={() => toggleReveal(i)}
+                      >
+                        <EyeOff size={11} /> Hide
+                      </button>
+                    )}
+                  </>
+                )}
+
+                {onSaveCard && (
+                  <div className="flex justify-end mt-6">
+                    <button
+                      type="button"
+                      className={`row-action-chip${isSaved ? ' is-done-chip' : ''}`}
+                      disabled={isSaved}
+                      onClick={() => {
+                        onSaveCard(m);
+                        setSavedIdx(prev => ({ ...prev, [i]: true }));
+                      }}
+                    >
+                      {isSaved ? (
+                        <>
+                          <Check size={11} /> Saved to Cards
+                        </>
+                      ) : (
+                        '+ Save as Flashcard'
+                      )}
+                    </button>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
       )}
     </div>
   );
@@ -519,6 +619,7 @@ export default function StudyScreen({ note, onBack, onOpenExamPaper = null }) {
 
   const [clozeBusy, setClozeBusy] = useState(false);
   const [mnBusy, setMnBusy] = useState(false);
+  const [mnStyle, setMnStyle] = useState('auto');
   const [weakBusy, setWeakBusy] = useState(false);
   const [critiqueBusy, setCritiqueBusy] = useState(false);
 
@@ -543,18 +644,40 @@ export default function StudyScreen({ note, onBack, onOpenExamPaper = null }) {
     }
   }, [note, persistStudy, toast]);
 
-  const handleMnemonics = useCallback(async () => {
-    if (!note?.body?.trim()) return toast('Add some text to this note first');
-    setMnBusy(true);
-    try {
-      const items = await generateMnemonics({ note: note.body, subject: note.subject });
-      persistStudy({ mnemonics: items });
-    } catch (e) {
-      toast(`Failed to generate mnemonics: ${e.message}`, { type: 'error' });
-    } finally {
-      setMnBusy(false);
-    }
-  }, [note, persistStudy, toast]);
+  const handleMnemonics = useCallback(
+    async (styleOverride = null) => {
+      if (!note?.body?.trim()) return toast('Add some text to this note first');
+      const useStyle = typeof styleOverride === 'string' ? styleOverride : mnStyle;
+      setMnBusy(true);
+      try {
+        const items = await generateMnemonics({
+          note: note.body,
+          subject: note.subject,
+          style: useStyle,
+        });
+        persistStudy({ mnemonics: items });
+      } catch (e) {
+        toast(`Failed to generate mnemonics: ${e.message}`, { type: 'error' });
+      } finally {
+        setMnBusy(false);
+      }
+    },
+    [note, mnStyle, persistStudy, toast]
+  );
+
+  const handleSaveMnemonicCard = useCallback(
+    async m => {
+      if (!note?.id || !m) return;
+      const fresh = (await db.notes.get(note.id).catch(() => null)) || note;
+      const existing = Array.isArray(fresh.flashcards) ? fresh.flashcards : [];
+      const q = String(m.cue || `Recall: ${m.term}`).trim();
+      const a = [m.trigger || m.hook, m.breakdown].filter(Boolean).join(' — ').trim();
+      if (!a) return;
+      await updateNote(note.id, { flashcards: [...existing, { q, a }] });
+      toast('Saved memory hook to Flashcards!', { type: 'success' });
+    },
+    [note, toast]
+  );
 
   const handleCritique = useCallback(async () => {
     if (!note?.body?.trim()) return toast('Add some text to this note first');
@@ -755,7 +878,17 @@ export default function StudyScreen({ note, onBack, onOpenExamPaper = null }) {
 
             <FeynmanCoach note={note} />
 
-            <MnemonicsSection mnemonics={mnemonics} busy={mnBusy} onGenerate={handleMnemonics} />
+            <MnemonicsSection
+              mnemonics={mnemonics}
+              busy={mnBusy}
+              style={mnStyle}
+              onStyleChange={nextStyle => {
+                setMnStyle(nextStyle);
+                if (mnemonics) handleMnemonics(nextStyle);
+              }}
+              onGenerate={handleMnemonics}
+              onSaveCard={note?.id ? handleSaveMnemonicCard : null}
+            />
 
             <PracticeGrader note={note} />
 

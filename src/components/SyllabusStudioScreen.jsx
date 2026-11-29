@@ -175,13 +175,14 @@ export default function SyllabusStudioScreen({
     }
     setScanningCourses(true);
     try {
-      const [courses, materials, notes, folders] = await Promise.all([
+      const [courses, materials, materialChunks, notes, folders] = await Promise.all([
         db.courses.toArray().catch(() => []),
         db.courseMaterials.toArray().catch(() => []),
+        db.materialChunks.toArray().catch(() => []),
         db.notes.toArray().catch(() => []),
         db.folders.toArray().catch(() => []),
       ]);
-      const scanned = scanLocalCoursesForSyllabus({ courses, materials, notes, folders });
+      const scanned = scanLocalCoursesForSyllabus({ courses, materials, materialChunks, notes, folders });
       setScannedCourses(scanned);
       setScanPickerOpen(true);
       if (scanned.length === 0) {

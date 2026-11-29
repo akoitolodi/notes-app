@@ -577,23 +577,82 @@ Rules: answers must appear in the note; test cause-effect & key definitions rath
   );
 }
 
-// ---------------- 8. Mnemonics ----------------
-export async function generateMnemonics({ note, subject, signal = null }) {
-  const sys = `From the ${subject || ''} note, extract up to 6 key terms/lists and create a memorable mnemonic or memory hook for each (acronyms, rhymes, vivid associations).
-OUTPUT: ONLY valid JSON: {"items": [{"term": "the term or list", "hook": "the mnemonic"}]}
-Reply in the note's language. Make hooks genuinely memorable, not generic.`;
+// ---------------- 8. Smart Memory Hooks & Mnemonics ----------------
+export const MNEMONIC_STYLES = [
+  { id: 'auto', label: 'Auto Mix' },
+  { id: 'acronym', label: 'Acronyms' },
+  { id: 'taglish', label: 'Taglish' },
+  { id: 'analogy', label: 'Analogy' },
+];
+
+export function normalizeMnemonicItems(rawItems = []) {
+  return (Array.isArray(rawItems) ? rawItems : [])
+    .filter(i => i && typeof i.term === 'string' && i.term.trim() && (i.trigger || i.breakdown || i.hook))
+    .map(i => {
+      const term = i.term.trim();
+      const trigger = String(i.trigger || '').trim();
+      const breakdown = String(i.breakdown || '').trim();
+      const legacyHook = String(i.hook || '').trim();
+      const method = String(i.method || (trigger ? 'Acronym' : 'Memory Hook')).trim();
+      const cue = String(i.cue || `Recall the key points for: ${term}`).trim();
+      const hook = legacyHook || [trigger, breakdown].filter(Boolean).join(' — ');
+      return {
+        term,
+        method,
+        trigger: trigger || legacyHook,
+        breakdown: breakdown || (trigger ? '' : legacyHook),
+        cue,
+        hook,
+      };
+    });
+}
+
+export async function generateMnemonics({ note, subject, style = 'auto', signal = null }) {
+  const styleDirectives = {
+    acronym:
+      'Prefer TRUE letter-by-letter ACRONYMS / FIRST-LETTER triggers (e.g., "D-N-B = Dark, Navy, Brown -> absorbs sun heat; swap for L-C = Linen & Cotton") where EVERY letter maps accurately to an actual item in the note.',
+    taglish:
+      'Use ultra-memorable everyday Filipino/Taglish college triggers, wordplay, or hugot/relatable comparisons mixed cleanly with exact English exam terms.',
+    analogy:
+      'Use crisp visual/spatial analogies or 1-line mental movies showing HOW things behave (cause -> effect) so the student never needs brute-force memorization.',
+    auto:
+      'Pick the strongest cognitive technique per item: true letter-by-letter ACRONYM for lists, CONTRAST RULE ("X instead of Y") for rules, or VIVID ANALOGY for processes.',
+  };
+  const chosenDir = styleDirectives[style] || styleDirectives.auto;
+
+  const sys = `You are a cognitive memory coach helping a university student cram high-yield ${subject || ''} notes for an exam.
+Extract up to 6 key concepts/lists and craft SHARP, genuinely sticky memory devices.
+STYLE DIRECTIVE: ${chosenDir}
+
+STRICT QUALITY RULES (CRITICAL):
+- NEVER write cheesy forced rhymes or awkward filler poems (NO "heat it spoke", "too hot to go", "breezy haven on").
+- Keep "trigger" super punchy (2 to 6 words — e.g. an ACRONYM like "D-N-B: Dark Traps Sun" or Contrast Rule like "Dark Absorbs ↔ Light Reflects").
+- Make "breakdown" map EVERY part of the trigger cleanly to exact exam facts from the note in plain text (max 22 words).
+- Add a crisp self-test recall question in "cue".
+- Reply in the note's language (or Taglish if Taglish style selected).
+
+OUTPUT ONLY VALID JSON:
+{
+  "items": [
+    {
+      "term": "Concept or list to remember",
+      "method": "Acronym | Contrast Rule | Analogy | Story Hook | Taglish Hook",
+      "trigger": "Short bold memory trigger",
+      "breakdown": "Exact mapping back to the facts in 1 crisp sentence",
+      "cue": "Short active-recall test question"
+    }
+  ]
+}`;
   const raw = await aiText({
     system: sys,
     user: (note || '').slice(0, 8000),
-    maxTokens: 1500,
+    maxTokens: 2000,
     timeoutMs: 180000,
     task: 'fast',
     signal,
   });
   const d = parseJsonObject(raw);
-  return (d.items || []).filter(
-    i => i && typeof i.term === 'string' && typeof i.hook === 'string' && i.term.trim() && i.hook.trim()
-  );
+  return normalizeMnemonicItems(d.items || []);
 }
 
 // ---------------- 9. Exam predictor (Bloom's higher-order focus) ----------------
