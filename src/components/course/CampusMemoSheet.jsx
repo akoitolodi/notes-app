@@ -25,7 +25,7 @@ export default function CampusMemoSheet({
 }) {
   const { toast } = useDialog();
   const [pastedText, setPastedText] = useState(initialText || '');
-  const [pickedFile, setPickedFile] = useState(initialFile || null);
+  const [pickedFiles, setPickedFiles] = useState(() => (initialFile ? [initialFile] : []));
   const [scanning, setScanning] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [draft, setDraft] = useState(null);
@@ -33,16 +33,16 @@ export default function CampusMemoSheet({
   const fileInputRef = useRef(null);
   const ghToken = getGithubConfig()?.token || '';
 
-  const handleScan = async (overrideFile = null) => {
-    const f = overrideFile || pickedFile;
-    if (!f && !pastedText.trim()) {
-      toast('Paste a Facebook memo post or upload a memo photo/PDF first.', { type: 'info' });
+  const handleScan = async (overrideFiles = null) => {
+    const filesToScan = Array.isArray(overrideFiles) ? overrideFiles : pickedFiles;
+    if (filesToScan.length === 0 && !pastedText.trim()) {
+      toast('Paste a Facebook memo post or upload memo photos/PDF first.', { type: 'info' });
       return;
     }
     setScanning(true);
     try {
       const parsed = await parseCampusMemoWithAI({
-        file: f,
+        files: filesToScan,
         pastedText,
       });
       setDraft(parsed);
@@ -105,13 +105,23 @@ export default function CampusMemoSheet({
           ref={fileInputRef}
           type="file"
           accept="image/*,.pdf,.docx,.txt"
+          multiple
           style={{ display: 'none' }}
           onChange={e => {
-            const f = e.target.files?.[0];
+            const chosen = Array.from(e.target.files || []);
             e.target.value = '';
-            if (f) {
-              setPickedFile(f);
-              handleScan(f);
+            if (chosen.length > 0) {
+              const seen = new Set(pickedFiles.map(f => `${f.name}:${f.size}`));
+              const merged = [...pickedFiles];
+              for (const f of chosen) {
+                const key = `${f.name}:${f.size}`;
+                if (!seen.has(key) && merged.length < 5) {
+                  seen.add(key);
+                  merged.push(f);
+                }
+              }
+              setPickedFiles(merged);
+              handleScan(merged);
             }
           }}
         />
@@ -123,24 +133,49 @@ export default function CampusMemoSheet({
             disabled={scanning}
             onClick={() => fileInputRef.current?.click()}
           >
-            <Camera size={14} /> {pickedFile ? `File: ${pickedFile.name}` : 'Pick Memo Photo / PDF'}
+            <Camera size={14} />{' '}
+            {pickedFiles.length > 0
+              ? `Add Photos / Files (${pickedFiles.length}/5)`
+              : 'Pick Memo Photos / PDF (up to 5)'}
           </button>
           <button
             type="button"
             className="btn btn-primary btn-sm"
-            disabled={scanning || (!pickedFile && !pastedText.trim())}
+            disabled={scanning || (pickedFiles.length === 0 && !pastedText.trim())}
             onClick={() => handleScan()}
           >
             <Sparkles size={14} /> {scanning ? 'Reading Memo…' : 'Scan Memo with AI'}
           </button>
         </div>
 
+        {pickedFiles.length > 0 && (
+          <div className="flex gap-6 mt-8" style={{ flexWrap: 'wrap' }}>
+            {pickedFiles.map((f, idx) => (
+              <span
+                key={`${f.name}-${f.size}-${idx}`}
+                className="row-action-chip active-chip"
+                style={{ fontSize: 11.5 }}
+              >
+                {f.name}
+                <button
+                  type="button"
+                  aria-label={`Remove ${f.name}`}
+                  style={{ background: 'none', border: 'none', color: 'inherit', padding: '0 0 0 4px', cursor: 'pointer', fontWeight: 800 }}
+                  onClick={() => setPickedFiles(prev => prev.filter((_, i) => i !== idx))}
+                >
+                  ×
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+
         <textarea
           className="ai-input mt-8"
           rows={3}
           value={pastedText}
           onChange={e => setPastedText(e.target.value)}
-          placeholder="Or paste Facebook announcement text (e.g. 'HNU Advisory: Afternoon classes suspended today starting 1:00 PM' or 'CCS classes shifted to online')…"
+          placeholder="Or paste Facebook announcement text (e.g. 'HNU Advisory: Afternoon classes suspended today starting 1:00 PM' or 'COECS classes shifted to online')…"
           disabled={scanning}
         />
 
@@ -183,6 +218,12 @@ export default function CampusMemoSheet({
                       {dep.label}
                     </option>
                   ))}
+                  {draft.scope &&
+                    draft.scope !== 'ALL' &&
+                    !CAMPUS_DEPTS.some(x => x.code === draft.scope) &&
+                    !(courses || []).some(c => String(c?.code || '').toUpperCase() === draft.scope) && (
+                      <option value={draft.scope}>Custom: {draft.scope}</option>
+                    )}
                   {(courses || [])
                     .filter(c => c?.code)
                     .slice(0, 8)
@@ -193,6 +234,16 @@ export default function CampusMemoSheet({
                     ))}
                 </select>
               </label>
+            </div>
+            <div className="mt-6">
+              <input
+                type="text"
+                className="input-field"
+                style={{ fontSize: 12, padding: '5px 8px' }}
+                value={draft.scope || ''}
+                onChange={e => setDraft(d => ({ ...d, scope: e.target.value.toUpperCase() }))}
+                placeholder="Optional custom scope / program tag (e.g. COECS, BSCS, BSN)"
+              />
             </div>
 
             <div className="flex gap-8 mt-8" style={{ flexWrap: 'wrap' }}>

@@ -81,10 +81,19 @@ import {
   UPDATE_CACHE_KEY,
 } from '../src/lib/appUpdater';
 import {
+  CAMPUS_DEPTS,
+  normalizeDepartmentCode,
   parseCampusMemoOffline,
   alertAppliesToStudent,
   evaluateCampusAdvisoryForClass,
 } from '../src/lib/campusAlerts';
+import { parseRssAnnouncements, isActionableAnnouncementEvent } from '../src/lib/canvasSync';
+import {
+  parseRssFeedItems,
+  extractFeedImageUrls,
+  shouldInspectPost,
+  mergeWatcherAlerts,
+} from '../scripts/watch-campus-rss.mjs';
 import { buildClassReminderSchedules } from '../src/lib/notifications';
 import { buildWidgetSnapshot } from '../src/lib/widgetBridge';
 
@@ -379,20 +388,20 @@ describe('v3.0.0 — 5. GitHub Gist Cloud Backup, Vault Exclusion & In-App Updat
   });
 
   it('compareSemver & checkForAppUpdate detect newer GitHub release APK accurately', async () => {
-    expect(APP_VERSION).toBe('3.6.0');
-    expect(compareSemver('3.6.0', '3.5.1')).toBe(1);
-    expect(compareSemver('3.5.1', '3.6.0')).toBe(-1);
-    expect(compareSemver('v3.6.0', '3.6.0')).toBe(0);
+    expect(APP_VERSION).toBe('3.7.0');
+    expect(compareSemver('3.7.0', '3.6.0')).toBe(1);
+    expect(compareSemver('3.6.0', '3.7.0')).toBe(-1);
+    expect(compareSemver('v3.7.0', '3.7.0')).toBe(0);
 
     const upd = await checkForAppUpdate({
-      currentVersion: '3.5.1',
+      currentVersion: '3.6.0',
       fetchImpl: async () => ({
         ok: true,
         json: async () => ({
-          tag_name: 'v3.6.0',
-          name: 'Notes by Bai v3.6.0',
-          body: 'HNU Campus Alerts Feed, Dept Scope & Auto-Alarm Muting',
-          html_url: 'https://github.com/akoitolodi/notes-app/releases/tag/v3.6.0',
+          tag_name: 'v3.7.0',
+          name: 'Notes by Bai v3.7.0',
+          body: 'HNU Official Colleges, Multi-Image Memos, RSS Watcher & Canvas Auto-Calendar',
+          html_url: 'https://github.com/akoitolodi/notes-app/releases/tag/v3.7.0',
           assets: [{ name: 'Notes-by-Bai.apk', browser_download_url: 'https://example.com/app.apk' }],
         }),
       }),
@@ -837,29 +846,29 @@ describe('v3.5.0 — Bug Reporter, Auto-Updater & Native Interactive Topic Studi
 });
 
 describe('v3.6.0 — HNU Campus Alerts, Dept Scope & Auto-Muted Class Alarms', () => {
-  it('parseCampusMemoOffline detects full suspension, online shift, afternoon cutoff & college scope', () => {
+  it('parseCampusMemoOffline detects full suspension, online shift, afternoon cutoff & official HNU college scope', () => {
     const now = new Date(2026, 10, 30, 7, 30, 0); // 2026-11-30
     const full = parseCampusMemoOffline('HNU Advisory: No classes tomorrow due to typhoon signal', now);
     expect(full.type).toBe('no_classes');
     expect(full.date).toBe('2026-12-01');
     expect(full.scope).toBe('ALL');
 
-    const online = parseCampusMemoOffline('CCS Advisory: All IT & CS classes shifted to online asynchronous today.', now);
+    const online = parseCampusMemoOffline('COECS Advisory: All IT & CS classes shifted to online asynchronous today.', now);
     expect(online.type).toBe('online_async');
-    expect(online.scope).toBe('CCS');
+    expect(online.scope).toBe('COECS');
 
-    const partial = parseCampusMemoOffline('CON Notice: Afternoon classes suspended starting 1:00 PM on December 2, 2026.', now);
+    const partial = parseCampusMemoOffline('CHS Notice: Afternoon classes suspended starting 1:00 PM on December 2, 2026.', now);
     expect(partial.type).toBe('partial_suspension');
     expect(partial.afterTime).toBe('13:00');
-    expect(partial.scope).toBe('CON');
+    expect(partial.scope).toBe('CHS');
     expect(partial.date).toBe('2026-12-02');
   });
 
-  it('filters alerts by college/department and automatically mutes or tags class reminders', () => {
+  it('filters alerts by official HNU college/department and automatically mutes or tags class reminders', () => {
     const courses = [{ id: 1, code: 'NET 101A', name: 'Networking 1' }];
-    expect(alertAppliesToStudent({ scope: 'CON' }, 'CCS', courses)).toBe(false);
-    expect(alertAppliesToStudent({ scope: 'CCS' }, 'CCS', courses)).toBe(true);
-    expect(alertAppliesToStudent({ scope: 'ALL' }, 'CCS', courses)).toBe(true);
+    expect(alertAppliesToStudent({ scope: 'CHS' }, 'COECS', courses)).toBe(false);
+    expect(alertAppliesToStudent({ scope: 'COECS' }, 'COECS', courses)).toBe(true);
+    expect(alertAppliesToStudent({ scope: 'ALL' }, 'COECS', courses)).toBe(true);
 
     // 2026-11-30 is Monday (dow = 1)
     const nowMon = new Date(2026, 10, 30, 6, 0, 0).getTime();
@@ -870,25 +879,104 @@ describe('v3.6.0 — HNU Campus Alerts, Dept Scope & Auto-Muted Class Alarms', (
 
     // Full-day no_classes mutes BOTH Monday classes
     const mutedAll = buildClassReminderSchedules(courses, schedRows, [], nowMon, {
-      studentDept: 'CCS',
+      studentDept: 'COECS',
       campusAlerts: [{ id: 'a1', title: 'Typhoon', type: 'no_classes', date: '2026-11-30', endDate: '2026-11-30', scope: 'ALL' }],
     });
     expect(mutedAll).toHaveLength(0);
 
     // Partial afternoon suspension (>= 13:00) keeps 08:00 AM and mutes 02:00 PM
     const partial = buildClassReminderSchedules(courses, schedRows, [], nowMon, {
-      studentDept: 'CCS',
-      campusAlerts: [{ id: 'a2', title: 'Event', type: 'partial_suspension', date: '2026-11-30', endDate: '2026-11-30', afterTime: '13:00', scope: 'CCS' }],
+      studentDept: 'COECS',
+      campusAlerts: [{ id: 'a2', title: 'Event', type: 'partial_suspension', date: '2026-11-30', endDate: '2026-11-30', afterTime: '13:00', scope: 'COECS' }],
     });
     expect(partial).toHaveLength(1);
     expect(partial[0].body).toContain('8:00');
 
     // online_async keeps schedules and marks Online/Async clearly
     const online = buildClassReminderSchedules(courses, schedRows, [], nowMon, {
-      studentDept: 'CCS',
+      studentDept: 'COECS',
       campusAlerts: [{ id: 'a3', title: 'Online Day', type: 'online_async', date: '2026-11-30', endDate: '2026-11-30', scope: 'ALL' }],
     });
     expect(online).toHaveLength(2);
     expect(online[0].body).toContain('Online/Async');
+  });
+});
+
+describe('v3.7.0 — HNU Official Colleges, Multi-Image Memos, RSS Watcher & Canvas Media/Auto-Calendar', () => {
+  it('uses official HNU colleges, migrates legacy codes, and matches sub-program tags', () => {
+    const codes = CAMPUS_DEPTS.map(d => d.code);
+    expect(codes).toEqual(['ALL', 'COECS', 'CHS', 'CBA', 'CAS', 'COED', 'COL', 'GS', 'IBED']);
+    expect(normalizeDepartmentCode('CCS')).toBe('COECS');
+    expect(normalizeDepartmentCode('CON')).toBe('CHS');
+    expect(normalizeDepartmentCode('CED')).toBe('COED');
+    expect(alertAppliesToStudent({ scope: 'CCS' }, 'COECS', [])).toBe(true);
+    expect(alertAppliesToStudent({ scope: 'BSCS', title: 'BSCS Lab Shift' }, 'COECS', [], 'BSCS')).toBe(true);
+    expect(alertAppliesToStudent({ scope: 'BSN', title: 'Nursing Duty' }, 'COECS', [], 'BSCS')).toBe(false);
+  });
+
+  it('parses RSS.app / FetchRSS items, extracts images, filters relevant posts, and merges watcher alerts', () => {
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+      <rss version="2.0"><channel>
+        <title>Holy Name University Official</title>
+        <item>
+          <guid>post-1</guid>
+          <title>HNU Memorandum No. 12</title>
+          <description><![CDATA[<p>No classes tomorrow due to inclement weather.</p><img src="https://scontent.xx.fbcdn.net/memo1.jpg" /><img src="https://static.xx.fbcdn.net/images/emoji.php/v9/1.png" />]]></description>
+          <pubDate>${new Date().toUTCString()}</pubDate>
+          <enclosure url="https://scontent.xx.fbcdn.net/memo2.jpg" type="image/jpeg" />
+        </item>
+        <item>
+          <guid>post-2</guid>
+          <title>Happy Birthday Dean!</title>
+          <description>Congratulations and warm wishes from the university community today across all departments and student organizations.</description>
+          <pubDate>${new Date().toUTCString()}</pubDate>
+        </item>
+      </channel></rss>`;
+
+    const items = parseRssFeedItems(xml);
+    expect(items).toHaveLength(2);
+    expect(items[0].images).toEqual([
+      'https://scontent.xx.fbcdn.net/memo2.jpg',
+      'https://scontent.xx.fbcdn.net/memo1.jpg',
+    ]);
+    expect(shouldInspectPost(items[0])).toBe(true);
+    expect(shouldInspectPost(items[1])).toBe(false);
+
+    const imgs = extractFeedImageUrls('', '<img src="https://example.com/a.jpg">');
+    expect(imgs).toEqual(['https://example.com/a.jpg']);
+
+    const merged = mergeWatcherAlerts(
+      [{ id: 'old', date: '2026-11-28', createdAt: Date.now() }],
+      [{ id: 'new', date: '2026-12-01', createdAt: Date.now() }]
+    );
+    expect(merged.map(a => a.id)).toEqual(['new', 'old']);
+  });
+
+  it('extracts inline images & attachments from Canvas RSS and flags actionable future exam/deadline dates', () => {
+    const rss = `<?xml version="1.0" encoding="UTF-8"?>
+      <feed xmlns="http://www.w3.org/2005/Atom">
+        <title>IT 301 Announcements</title>
+        <entry>
+          <id>ann-1</id>
+          <title>Midterm Exam Schedule</title>
+          <published>2026-11-30T08:00:00Z</published>
+          <link href="https://hnu.instructure.com/courses/1/discussion_topics/99" />
+          <content type="html">&lt;p&gt;Our Midterm Exam is on December 15, 2026.&lt;/p&gt;&lt;img src="https://hnu.instructure.com/files/50/preview" alt="Room Map" /&gt;&lt;a href="https://hnu.instructure.com/files/51/download"&gt;Exam Coverage.pdf&lt;/a&gt;</content>
+        </entry>
+      </feed>`;
+    const parsed = parseRssAnnouncements(rss);
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0].images).toEqual([
+      { url: 'https://hnu.instructure.com/files/50/preview', alt: 'Room Map' },
+    ]);
+    expect(parsed[0].attachments).toEqual([
+      { url: 'https://hnu.instructure.com/files/51/download', name: 'Exam Coverage.pdf', mimeType: '' },
+    ]);
+    expect(isActionableAnnouncementEvent(parsed[0], '2026-11-30')).toEqual({
+      actionable: true,
+      eventType: 'exam',
+    });
+    expect(isActionableAnnouncementEvent({ ...parsed[0], title: 'Welcome Note', description: 'Meet on December 15, 2026' }, '2026-11-30')).toBeNull();
+    expect(isActionableAnnouncementEvent(parsed[0], '2026-12-20')).toBeNull();
   });
 });

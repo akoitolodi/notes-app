@@ -23,18 +23,35 @@ export const CAMPUS_FEED_URL = `https://raw.githubusercontent.com/${GITHUB_REPO}
 export const CAMPUS_ALERTS_CACHE_KEY = 'aicn:campusAlertsCache:v1';
 export const CAMPUS_ALERTS_LOCAL_KEY = 'aicn:campusAlertsLocal:v1';
 export const CAMPUS_DEPT_KEY = 'aicn:studentDept:v1';
+export const CAMPUS_SUBPROGRAM_KEY = 'aicn:studentSubProgram:v1';
 export const CAMPUS_SEEN_IDS_KEY = 'aicn:seenCampusAlertIds:v1';
 
 export const CAMPUS_DEPTS = [
-  { code: 'ALL', label: 'All University Only' },
-  { code: 'CCS', label: 'CCS · Computer Studies (IT / CS)' },
-  { code: 'CON', label: 'CON · Nursing & Allied Health' },
-  { code: 'COE', label: 'COE · Engineering & Architecture' },
-  { code: 'CBA', label: 'CBA · Business & Accountancy' },
-  { code: 'CAS', label: 'CAS · Arts & Sciences' },
-  { code: 'CED', label: 'CED · Teacher Education' },
-  { code: 'COL', label: 'COL · Law & Criminology' },
+  { code: 'ALL', label: 'All University Only (HNU)' },
+  { code: 'COECS', label: "COECS · Engineering & Computer Studies (CS / IT / Eng'g)" },
+  { code: 'CHS', label: 'CHS · Health Sciences (Nursing / MedTech / RadTech)' },
+  { code: 'CBA', label: 'CBA · Business & Accountancy (BSA / BSBA / HM / TM)' },
+  { code: 'CAS', label: 'CAS · Arts & Sciences (Psych / Bio / Comm / PolSci / Crim)' },
+  { code: 'COED', label: 'CoEd · College of Teacher Education' },
+  { code: 'COL', label: 'COL · College of Law' },
+  { code: 'GS', label: 'GS · Graduate Studies' },
+  { code: 'IBED', label: 'IBED · Basic Education (SHS / JHS / Elem)' },
 ];
+
+const LEGACY_DEPT_MAP = {
+  CCS: 'COECS',
+  COE: 'COECS',
+  CON: 'CHS',
+  CED: 'COED',
+  COTE: 'COED',
+  SHS: 'IBED',
+};
+
+export function normalizeDepartmentCode(code) {
+  const norm = String(code || '').trim().toUpperCase();
+  if (!norm) return '';
+  return LEGACY_DEPT_MAP[norm] || norm;
+}
 
 export const ADVISORY_TYPES = [
   { id: 'no_classes', label: 'No Classes (Suspended)', short: 'NO CLASSES' },
@@ -67,15 +84,15 @@ export function subscribeCampusAlerts(fn) {
 
 export function getStudentDepartment() {
   try {
-    const raw = (localStorage.getItem(CAMPUS_DEPT_KEY) || 'CCS').trim().toUpperCase();
-    return CAMPUS_DEPTS.some(d => d.code === raw) ? raw : 'CCS';
+    const raw = normalizeDepartmentCode(localStorage.getItem(CAMPUS_DEPT_KEY) || 'COECS');
+    return CAMPUS_DEPTS.some(d => d.code === raw) ? raw : 'COECS';
   } catch {
-    return 'CCS';
+    return 'COECS';
   }
 }
 
 export function setStudentDepartment(code) {
-  const norm = String(code || 'ALL').trim().toUpperCase();
+  const norm = normalizeDepartmentCode(code || 'ALL');
   const safe = CAMPUS_DEPTS.some(d => d.code === norm) ? norm : 'ALL';
   try {
     localStorage.setItem(CAMPUS_DEPT_KEY, safe);
@@ -86,18 +103,58 @@ export function setStudentDepartment(code) {
   return safe;
 }
 
-/** Infer likely College/Department from enrolled course codes (e.g. NET 101A, CCS 105 -> CCS). */
+export function getStudentSubProgram() {
+  try {
+    return String(localStorage.getItem(CAMPUS_SUBPROGRAM_KEY) || '')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9 -]/g, '')
+      .slice(0, 24);
+  } catch {
+    return '';
+  }
+}
+
+export function setStudentSubProgram(tag) {
+  const clean = String(tag || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9 -]/g, '')
+    .slice(0, 24);
+  try {
+    if (clean) localStorage.setItem(CAMPUS_SUBPROGRAM_KEY, clean);
+    else localStorage.removeItem(CAMPUS_SUBPROGRAM_KEY);
+  } catch {
+    // ignore
+  }
+  notifyCampusListeners(getCachedCampusAlerts());
+  return clean;
+}
+
+/** Infer likely HNU College from enrolled course codes (e.g. NET 101A, CCS 105 -> COECS). */
 export function inferDepartmentFromCourses(courses = []) {
   const hay = (courses || [])
     .map(c => `${c?.code || ''} ${c?.name || ''}`)
     .join(' ')
     .toUpperCase();
-  if (/\b(?:CCS|CS|IT|IPT|NET|HCI|WEB|SYS|DBMS|SE|PROGRAMMING|NETWORKING)\b/.test(hay)) return 'CCS';
-  if (/\b(?:NCM|NURS|ANAT|PHARM|MEDSURG|BIOETH)\b/.test(hay)) return 'CON';
-  if (/\b(?:CE|ME|EE|ECE|ARCH|ENGR|THERMO|STATICS)\b/.test(hay)) return 'COE';
-  if (/\b(?:ACCTG|ACCT|BUS|FIN|MKTG|BM|ECON|ENTREP)\b/.test(hay)) return 'CBA';
-  if (/\b(?:EDUC|PED|TEACH|PROFED|PATH\s*FIT)\b/.test(hay)) return 'CED';
-  if (/\b(?:LAW|CRIM|CONSTI|OBLICON|POLSCI)\b/.test(hay)) return 'COL';
+  if (/\b(?:COECS|CCS|CS|IT|IPT|NET|HCI|WEB|SYS|DBMS|SE|CE|ME|EE|ECE|CPE|IE|ENGR|PROGRAMMING|NETWORKING|THERMO|STATICS)\b/.test(hay)) {
+    return 'COECS';
+  }
+  if (/\b(?:CHS|CON|NCM|NURS|ANAT|PHARM|MEDSURG|BIOETH|MLS|MEDTECH|RADTECH)\b/.test(hay)) {
+    return 'CHS';
+  }
+  if (/\b(?:CBA|ACCTG|ACCT|BUS|FIN|MKTG|BM|ECON|ENTREP|TOUR|HOSP)\b/.test(hay)) {
+    return 'CBA';
+  }
+  if (/\b(?:COED|EDUC|PED|TEACH|PROFED)\b/.test(hay)) {
+    return 'COED';
+  }
+  if (/\b(?:CAS|PSYCH|BIO|COMM|POLSCI|CRIM|LIT|SOCIO)\b/.test(hay)) {
+    return 'CAS';
+  }
+  if (/\b(?:COL|LAW|CONSTI|OBLICON|JURIS)\b/.test(hay)) {
+    return 'COL';
+  }
   return '';
 }
 
@@ -165,25 +222,37 @@ export function getCachedCampusAlerts() {
   }
 }
 
-export function alertAppliesToStudent(alert, studentDept = getStudentDepartment(), courses = []) {
+export function alertAppliesToStudent(
+  alert,
+  studentDept = getStudentDepartment(),
+  courses = [],
+  studentSubProgram = getStudentSubProgram()
+) {
   if (!alert) return false;
   const scope = String(alert.scope || 'ALL').trim().toUpperCase();
   if (!scope || scope === 'ALL' || scope === 'UNIVERSITY' || scope === 'HNU') return true;
 
-  const userDept = String(studentDept || 'ALL').trim().toUpperCase();
-  const inferred = inferDepartmentFromCourses(courses);
+  const userDept = normalizeDepartmentCode(studentDept || 'ALL');
+  const inferred = normalizeDepartmentCode(inferDepartmentFromCourses(courses));
   const myDepts = new Set([userDept, inferred].filter(d => d && d !== 'ALL'));
 
   const tokens = scope.split(/[\s,/|]+/).map(t => t.trim()).filter(Boolean);
   for (const tk of tokens) {
-    if (myDepts.has(tk)) return true;
+    if (myDepts.has(tk) || myDepts.has(normalizeDepartmentCode(tk))) return true;
+  }
+
+  const sub = String(studentSubProgram || '').trim().toUpperCase();
+  const hay = `${scope} ${alert.title || ''} ${alert.summary || ''}`.toUpperCase();
+  if (sub && sub.length >= 2) {
+    const esc = sub.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (new RegExp(`\\b${esc}\\b`, 'i').test(hay)) return true;
   }
 
   // Also check explicit course code mentions in scope or title (e.g. "NET 101A")
-  const hay = `${scope} ${alert.title || ''}`.toUpperCase();
+  const titleScopeHay = `${scope} ${alert.title || ''}`.toUpperCase();
   for (const c of courses || []) {
     const code = String(c?.code || '').trim().toUpperCase();
-    if (code && code.length >= 3 && hay.includes(code)) return true;
+    if (code && code.length >= 3 && titleScopeHay.includes(code)) return true;
   }
 
   return false;
@@ -267,13 +336,14 @@ export function parseCampusMemoOffline(text = '', now = new Date()) {
   }
 
   let scope = 'ALL';
-  if (/\b(?:CCS|college\s+of\s+computer|BSIT|BSCS|IT\s+dept)\b/i.test(clean)) scope = 'CCS';
-  else if (/\b(?:CON|college\s+of\s+nursing|BSN)\b/i.test(clean)) scope = 'CON';
-  else if (/\b(?:COE|college\s+of\s+engineering)\b/i.test(clean)) scope = 'COE';
-  else if (/\b(?:CBA|college\s+of\s+business|accountancy)\b/i.test(clean)) scope = 'CBA';
-  else if (/\b(?:CED|college\s+of\s+education)\b/i.test(clean)) scope = 'CED';
-  else if (/\b(?:CAS|college\s+of\s+arts)\b/i.test(clean)) scope = 'CAS';
-  else if (/\b(?:COL|college\s+of\s+law|criminology)\b/i.test(clean)) scope = 'COL';
+  if (/\b(?:COECS|CCS|COE|college\s+of\s+(?:engineering|computer)|computer\s+studies|BSIT|BSCS|IT\s+dept)\b/i.test(clean)) scope = 'COECS';
+  else if (/\b(?:CHS|CON|health\s+sciences|college\s+of\s+nursing|BSN|medtech|radtech|BSMT|BSRT)\b/i.test(clean)) scope = 'CHS';
+  else if (/\b(?:CBA|college\s+of\s+business|accountancy|hospitality|tourism|BSBA|BSA|BSHM|BSTM)\b/i.test(clean)) scope = 'CBA';
+  else if (/\b(?:COED|CED|COTE|college\s+of\s+(?:teacher\s+)?education)\b/i.test(clean)) scope = 'COED';
+  else if (/\b(?:CAS|college\s+of\s+arts|criminology|psych(?:ology)?|polsci|comm)\b/i.test(clean)) scope = 'CAS';
+  else if (/\b(?:COL|college\s+of\s+law)\b/i.test(clean)) scope = 'COL';
+  else if (/\b(?:graduate\s+(?:studies|school))\b/i.test(clean)) scope = 'GS';
+  else if (/\b(?:IBED|basic\s+ed(?:ucation)?|senior\s+high|junior\s+high|SHS|JHS)\b/i.test(clean)) scope = 'IBED';
 
   let date = localDateKey(now);
   if (/\btomorrow\b/i.test(lower)) {
@@ -314,45 +384,63 @@ export function parseCampusMemoOffline(text = '', now = new Date()) {
   });
 }
 
-/** Parse a Facebook memo photo, PDF, or text post into a structured Campus Alert. */
+/** Parse one or more Facebook memo photos, PDFs, or text posts into a structured Campus Alert. */
 export async function parseCampusMemoWithAI({
   file = null,
+  files = [],
   imageDataUrl = '',
+  imageDataUrls = [],
   pastedText = '',
   signal = null,
 } = {}) {
   const todayStr = localDateKey();
-  let imgUrl = String(imageDataUrl || '').trim();
-  let text = String(pastedText || '').trim();
+  const imgUrls = [
+    ...(imageDataUrl ? [String(imageDataUrl).trim()] : []),
+    ...(Array.isArray(imageDataUrls) ? imageDataUrls.map(u => String(u || '').trim()) : []),
+  ].filter(Boolean);
+  const textParts = pastedText && String(pastedText).trim() ? [String(pastedText).trim()] : [];
 
-  if (file) {
-    const fname = file.name || '';
-    if (/^image\//i.test(file.type || '') || /\.(png|jpe?g|webp|gif|heic)$/i.test(fname)) {
-      imgUrl = await new Promise((resolve, reject) => {
-        const r = new FileReader();
-        r.onload = () => resolve(String(r.result || ''));
-        r.onerror = () => reject(new Error('Could not read memo image.'));
-        r.readAsDataURL(file);
-      });
+  const allFiles = [
+    ...(file ? [file] : []),
+    ...(Array.isArray(files) ? files : []),
+  ]
+    .filter(Boolean)
+    .slice(0, 5);
+
+  for (const f of allFiles) {
+    const fname = f.name || '';
+    if (/^image\//i.test(f.type || '') || /\.(png|jpe?g|webp|gif|heic)$/i.test(fname)) {
+      if (imgUrls.length < 5) {
+        const dataUrl = await new Promise((resolve, reject) => {
+          const r = new FileReader();
+          r.onload = () => resolve(String(r.result || ''));
+          r.onerror = () => reject(new Error(`Could not read memo image ${fname || ''}`.trim()));
+          r.readAsDataURL(f);
+        });
+        if (dataUrl) imgUrls.push(dataUrl);
+      }
     } else {
-      const doc = await extractDocument(file);
-      text = String(doc?.markdown || '').trim();
+      const doc = await extractDocument(f);
+      const md = String(doc?.markdown || '').trim();
+      if (md) textParts.push(md);
     }
   }
 
-  if (!imgUrl && !text) {
-    throw new Error('Attach a memo photo/file or paste the Facebook post text first.');
+  const text = textParts.join('\n\n---\n\n').trim();
+  if (imgUrls.length === 0 && !text) {
+    throw new Error('Attach memo photos/files or paste the Facebook post text first.');
   }
 
-  const sys = `You extract official university/college Facebook memos into a structured Campus Advisory JSON object.
+  const sys = `You extract official Holy Name University (HNU) / college Facebook memos into a structured Campus Advisory JSON object.
 Today's date is ${todayStr}.
 Rules:
 1. "type":
    - "no_classes" for full-day class suspension, holiday, or campus closure.
    - "online_async" if in-person classes shift to online, virtual, or asynchronous modality.
    - "partial_suspension" if only afternoon/evening classes or classes after a specific time are suspended (set "afterTime" in 24h HH:MM e.g. "13:00").
-2. "scope": "ALL" if university-wide, or department code ("CCS", "CON", "COE", "CBA", "CAS", "CED", "COL") if only for one college/department.
+2. "scope": "ALL" if university-wide, or official HNU college code ("COECS", "CHS", "CBA", "CAS", "COED", "COL", "GS", "IBED") or specific program tag (e.g. "BSCS", "BSN", "CRIM") if only for one college/program.
 3. Resolve relative dates ("today", "tomorrow", "Monday") relative to ${todayStr} into YYYY-MM-DD.
+4. If multiple memo pages/images are attached, read all of them together and synthesize one accurate advisory JSON.
 
 OUTPUT ONLY VALID JSON:
 {
@@ -363,27 +451,28 @@ OUTPUT ONLY VALID JSON:
   "afterTime": "",
   "scope": "ALL",
   "summary": "1-2 concise sentences explaining who is affected and instructions",
-  "sourceLabel": "HNU Official / Department FB"
+  "sourceLabel": "HNU Official / College FB"
 }`;
 
   try {
-    const raw = imgUrl
-      ? await aiVision({
-          system: sys,
-          user: text
-            ? `Read this official memo image and accompanying post text:\n${text.slice(0, 2000)}`
-            : 'Read this official school/department Facebook memo image and extract the advisory JSON.',
-          imageDataUrl: imgUrl,
-          maxTokens: 900,
-          signal,
-        })
-      : await aiText({
-          system: sys,
-          user: `Facebook Post / Memo Text:\n---\n${text.slice(0, 4000)}\n---`,
-          maxTokens: 900,
-          task: 'fast',
-          signal,
-        });
+    const raw =
+      imgUrls.length > 0
+        ? await aiVision({
+            system: sys,
+            user: text
+              ? `Read ${imgUrls.length > 1 ? `these ${imgUrls.length} official memo images` : 'this official memo image'} and accompanying post text:\n${text.slice(0, 2000)}`
+              : `Read ${imgUrls.length > 1 ? `these ${imgUrls.length} official school/college Facebook memo images` : 'this official school/college Facebook memo image'} and extract one combined advisory JSON.`,
+            imageDataUrls: imgUrls,
+            maxTokens: 900,
+            signal,
+          })
+        : await aiText({
+            system: sys,
+            user: `Facebook Post / Memo Text:\n---\n${text.slice(0, 4000)}\n---`,
+            maxTokens: 900,
+            task: 'fast',
+            signal,
+          });
     const parsed = parseJsonObject(raw);
     const normalized = normalizeCampusAlert(parsed);
     if (normalized) return normalized;

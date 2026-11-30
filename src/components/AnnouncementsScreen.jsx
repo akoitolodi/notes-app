@@ -35,6 +35,7 @@ import {
   Link2,
   UserCheck,
   Download,
+  Paperclip,
 } from 'lucide-react';
 import { db, createNote, togglePinPlannerItem, localDateKey } from '../store/db';
 import {
@@ -116,6 +117,9 @@ export default function AnnouncementsScreen({ onBack, onOpenNote, onChanged }) {
   const [expandedIds, setExpandedIds] = useState({});
   const [linkingItemId, setLinkingItemId] = useState(null);
   const [importingFileUrl, setImportingFileUrl] = useState('');
+  const [calendarEventUids, setCalendarEventUids] = useState(() => new Set());
+  const [lightboxImg, setLightboxImg] = useState(null);
+  const [failedImgs, setFailedImgs] = useState({});
 
   const [replyTarget, setReplyTarget] = useState(null);
   const [replyText, setReplyText] = useState('');
@@ -135,16 +139,28 @@ export default function AnnouncementsScreen({ onBack, onOpenNote, onChanged }) {
 
   const loadAnnouncements = useCallback(async () => {
     try {
-      const [all, crs, sched] = await Promise.all([
-        db.plannerItems.where('type').equals('announcement').toArray(),
+      const [allPlanner, crs, sched] = await Promise.all([
+        db.plannerItems.toArray(),
         db.courses.toArray().catch(() => []),
         db.classSchedule.toArray().catch(() => []),
       ]);
+      const all = allPlanner.filter(x => x.type === 'announcement');
+      const calSet = new Set();
+      for (const x of allPlanner) {
+        if (x.type === 'announcement') continue;
+        if (x.externalUid && String(x.externalUid).startsWith('ann-event:')) {
+          calSet.add(String(x.externalUid));
+        }
+        if (x.dateKey && x.title) {
+          calSet.add(`${x.dateKey}::${String(x.title).trim().toLowerCase()}`);
+        }
+      }
       all.sort((a, b) => {
         if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
         return (b.dueAt || b.createdAt || 0) - (a.dueAt || a.createdAt || 0);
       });
       setAnnouncements(all);
+      setCalendarEventUids(calSet);
       setCoursesList(crs.filter(c => !c.archived));
       setScheduleRows(sched);
     } catch {
@@ -178,17 +194,23 @@ export default function AnnouncementsScreen({ onBack, onOpenNote, onChanged }) {
       const quickLinks = extractQuickLinks(item.description);
       const importableLinks = extractImportableFileLinks(item);
       const replyMeta = getAnnouncementReplyMeta(item);
+      const onCalendar = Boolean(
+        detectedDate &&
+          (calendarEventUids.has(`ann-event:${item.externalUid}:${detectedDate}`) ||
+            calendarEventUids.has(`${detectedDate}::${String(item.title || '').trim().toLowerCase()}`))
+      );
       return {
         ...item,
         _read: read,
         _detectedDate: detectedDate,
+        _onCalendar: onCalendar,
         _scheduleMatch: scheduleMatch,
         _quickLinks: quickLinks,
         _importableLinks: importableLinks,
         _replyMeta: replyMeta,
       };
     });
-  }, [announcements, coursesList, scheduleRows, readVersion, replyVersion]);
+  }, [announcements, coursesList, scheduleRows, calendarEventUids, readVersion, replyVersion]);
 
   const courses = useMemo(() => {
     const set = new Set();
@@ -363,6 +385,7 @@ export default function AnnouncementsScreen({ onBack, onOpenNote, onChanged }) {
       updatedAt: Date.now(),
     });
     syncDeadlineNotifications().catch(() => {});
+    await loadAnnouncements();
     onChanged?.();
     toast(`Added "${item.title.slice(0, 32)}" (${formatShortDate(dateKey)}) to Calendar!`, {
       type: 'success',
@@ -944,8 +967,51 @@ export default function AnnouncementsScreen({ onBack, onOpenNote, onChanged }) {
                     </div>
                   )}
 
-                  {/* Quick-open Meeting / Chat / Drive pills + 1-Tap Importable Files */}
-                  {(item._quickLinks?.length > 0 || item._importableLinks?.length > 0) && (
+                  {/* Inline Announcement Images (with tap-to-zoom & Canvas login fallback) */}
+                  {Array.isArray(item.images) && item.images.length > 0 && (
+                    <div className="ann-media-strip">
+                      {item.images.map(img =>
+                        failedImgs[img.url] ? (
+                          <a
+                            key={img.url}
+                            href={item.url || img.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="row-action-chip"
+                            style={{ textDecoration: 'none', fontSize: 11.5 }}
+                          >
+                            <ExternalLink size={11} /> View Image in Canvas
+                          </a>
+                        ) : (
+                          <button
+                            key={img.url}
+                            type="button"
+                            className="ann-media-thumb"
+                            aria-label={img.alt || 'Preview announcement image'}
+                            onClick={() =>
+                              setLightboxImg({
+                                url: img.url,
+                                alt: img.alt || item.title,
+                                fallbackUrl: item.url || img.url,
+                              })
+                            }
+                          >
+                            <img
+                              src={img.url}
+                              alt={img.alt || item.title}
+                              loading="lazy"
+                              onError={() => setFailedImgs(prev => ({ ...prev, [img.url]: true }))}
+                            />
+                          </button>
+                        )
+                      )}
+                    </div>
+                  )}
+
+                  {/* Quick-open Meeting / Chat / Drive pills + 1-Tap Importable Files + Attachments */}
+                  {(item._quickLinks?.length > 0 ||
+                    item._importableLinks?.length > 0 ||
+                    item.attachments?.length > 0) && (
                     <div className="ann-quick-links">
                       {item._quickLinks?.map(ql => (
                         <a
@@ -970,19 +1036,39 @@ export default function AnnouncementsScreen({ onBack, onOpenNote, onChanged }) {
                           {importingFileUrl === fl.url ? 'Importing…' : `Import ${fl.kind}`}
                         </button>
                       ))}
+                      {item.attachments
+                        ?.filter(att => !(item._importableLinks || []).some(fl => fl.url === att.url))
+                        .map(att => (
+                          <a
+                            key={`att-${att.url}`}
+                            href={att.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="row-action-chip"
+                            style={{ textDecoration: 'none' }}
+                          >
+                            <Paperclip size={11} /> {att.name || 'Attachment'}
+                          </a>
+                        ))}
                     </div>
                   )}
 
                   {/* Auto-detected deadline pill */}
                   {item._detectedDate && (
                     <div style={{ marginTop: 8 }}>
-                      <button
-                        type="button"
-                        className="row-action-chip active-chip"
-                        onClick={() => handleAddDateToCalendar(item)}
-                      >
-                        <CalendarPlus size={12} /> Add {formatShortDate(item._detectedDate)} to Calendar
-                      </button>
+                      {item._onCalendar ? (
+                        <span className="row-action-chip active-chip" style={{ cursor: 'default' }}>
+                          <Check size={12} /> On Calendar ({formatShortDate(item._detectedDate)})
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          className="row-action-chip active-chip"
+                          onClick={() => handleAddDateToCalendar(item)}
+                        >
+                          <CalendarPlus size={12} /> Add {formatShortDate(item._detectedDate)} to Calendar
+                        </button>
+                      )}
                     </div>
                   )}
 
@@ -1164,6 +1250,41 @@ export default function AnnouncementsScreen({ onBack, onOpenNote, onChanged }) {
           return typeof document !== 'undefined' && document.body
             ? createPortal(modal, document.body)
             : modal;
+        })()}
+
+      {/* Announcement Image Lightbox */}
+      {lightboxImg &&
+        (() => {
+          const lb = (
+            <div
+              className="ann-lightbox"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Image preview"
+              onClick={() => setLightboxImg(null)}
+            >
+              <img src={lightboxImg.url} alt={lightboxImg.alt || 'Announcement'} onClick={e => e.stopPropagation()} />
+              <div className="flex gap-8" onClick={e => e.stopPropagation()}>
+                {lightboxImg.fallbackUrl && (
+                  <a
+                    href={lightboxImg.fallbackUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="btn btn-secondary btn-sm"
+                    style={{ textDecoration: 'none' }}
+                  >
+                    <ExternalLink size={13} /> Open Original
+                  </a>
+                )}
+                <button type="button" className="btn btn-primary btn-sm" onClick={() => setLightboxImg(null)}>
+                  <X size={13} /> Close
+                </button>
+              </div>
+            </div>
+          );
+          return typeof document !== 'undefined' && document.body
+            ? createPortal(lb, document.body)
+            : lb;
         })()}
     </div>
   );

@@ -258,6 +258,123 @@ function htmlContentToMarkdown(rawHtml) {
     .trim();
 }
 
+function upgradeInstructureUrl(url) {
+  const s = String(url || '').trim();
+  if (/^http:\/\/[^/]*instructure\.com\//i.test(s)) {
+    return s.replace(/^http:\/\//i, 'https://');
+  }
+  return s;
+}
+
+/**
+ * Extract inline <img> images and downloadable/Canvas file attachments from RSS/Atom HTML + XML.
+ */
+export function extractAnnouncementMedia(rawHtml = '', xmlBlock = '') {
+  const decodedHtml = decodeXmlEntities(rawHtml);
+  const images = [];
+  const attachments = [];
+  const seenImg = new Set();
+  const seenAtt = new Set();
+
+  const pushImg = (rawUrl, alt = '') => {
+    const clean = upgradeInstructureUrl(decodeXmlEntities(rawUrl).replace(/&amp;/g, '&'));
+    if (!/^https?:\/\//i.test(clean)) return;
+    if (/\b(?:1x1|spacer|pixel|blank\.gif|emoji\.php)\b/i.test(clean)) return;
+    if (seenImg.has(clean)) return;
+    seenImg.add(clean);
+    images.push({ url: clean, alt: String(alt || '').trim().slice(0, 120) });
+  };
+
+  const pushAtt = (rawUrl, name = '', mimeType = '') => {
+    const clean = upgradeInstructureUrl(decodeXmlEntities(rawUrl).replace(/&amp;/g, '&'));
+    if (!/^https?:\/\//i.test(clean)) return;
+    if (seenAtt.has(clean)) return;
+    seenAtt.add(clean);
+    let fallbackName = String(name || '').replace(/\s+/g, ' ').trim();
+    if (!fallbackName) {
+      try {
+        const u = new URL(clean);
+        fallbackName = decodeURIComponent(u.pathname.split('/').filter(Boolean).pop() || 'Attachment');
+      } catch {
+        fallbackName = 'Attachment';
+      }
+    }
+    attachments.push({
+      url: clean,
+      name: fallbackName.slice(0, 90),
+      mimeType: String(mimeType || '').trim(),
+    });
+  };
+
+  // 1. Inline <img src="..." alt="...">
+  const imgRe = /<img\b([^>]*)>/gi;
+  let m;
+  while ((m = imgRe.exec(decodedHtml)) !== null) {
+    const attrs = m[1];
+    const src = (/src=["']([^"']+)["']/i.exec(attrs) || [])[1];
+    const alt = (/alt=["']([^"']*)["']/i.exec(attrs) || [])[1] || '';
+    if (src) pushImg(src, alt);
+  }
+
+  // 2. RSS <enclosure> and <media:content>
+  const encRe = /<enclosure\b([^>]*)>/gi;
+  while ((m = encRe.exec(xmlBlock)) !== null) {
+    const attrs = m[1];
+    const url = (/url=["']([^"']+)["']/i.exec(attrs) || [])[1];
+    const type = (/type=["']([^"']+)["']/i.exec(attrs) || [])[1] || '';
+    if (!url) continue;
+    if (/^image\//i.test(type) || /\.(png|jpe?g|webp|gif)(\?|$)/i.test(url)) {
+      pushImg(url, '');
+    } else {
+      pushAtt(url, '', type);
+    }
+  }
+
+  const mediaRe = /<media:content\b([^>]*)>/gi;
+  while ((m = mediaRe.exec(xmlBlock)) !== null) {
+    const attrs = m[1];
+    const url = (/url=["']([^"']+)["']/i.exec(attrs) || [])[1];
+    const type = (/type=["']([^"']+)["']/i.exec(attrs) || [])[1] || '';
+    if (!url) continue;
+    if (/^image\//i.test(type) || /\.(png|jpe?g|webp|gif)(\?|$)/i.test(url)) {
+      pushImg(url, '');
+    } else {
+      pushAtt(url, '', type);
+    }
+  }
+
+  // 3. Inline file links (<a href=".../files/123" or ".pdf/.docx/.pptx/...">)
+  const linkRe = /<a\b[^>]*href=["'](https?:\/\/[^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+  while ((m = linkRe.exec(decodedHtml)) !== null) {
+    const href = m[1];
+    const label = decodeXmlEntities(m[2].replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim();
+    if (/\/files\/\d+/i.test(href) || /\.(?:pdf|docx?|pptx?|xlsx?|csv|zip|txt)(?:\?|$)/i.test(href)) {
+      pushAtt(href, label, '');
+    }
+  }
+
+  return {
+    images: images.slice(0, 8),
+    attachments: attachments.slice(0, 10),
+  };
+}
+
+/**
+ * Determine whether a Canvas announcement mentions a future exam, quiz, or deadline
+ * that should automatically be added to the student's Calendar.
+ */
+export function isActionableAnnouncementEvent(item, todayKey = localDateKey()) {
+  if (!item || item.type !== 'announcement') return null;
+  const dateKey = String(item.detectedDateKey || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey) || dateKey < todayKey) return null;
+  const text = `${item.title || ''} ${item.description || ''}`;
+  const actionableRe =
+    /\b(exam|midterm|final|prelim|quiz|long\s*test|short\s*test|practical|deadline|due\s+(?:on|by|date)|submit|submission|defense|presentation|project\s+due|lab\s+report|assessment)\b/i;
+  if (!actionableRe.test(text)) return null;
+  const isExam = /\b(exam|midterm|final|prelim|quiz|test|practical|defense)\b/i.test(text);
+  return { actionable: true, eventType: isExam ? 'exam' : 'assignment' };
+}
+
 /** Parse Canvas Course Announcements RSS / Atom XML feeds (when enabled). */
 export function parseRssAnnouncements(xmlText, fallbackCourse = 'Canvas') {
   const xml = String(xmlText || '');
@@ -287,16 +404,14 @@ export function parseRssAnnouncements(xmlText, fallbackCourse = 'Canvas') {
     const rawDesc =
       (/<(?:content|description|summary)[^>]*>([\s\S]*?)<\/(?:content|description|summary)>/i.exec(block) || [])[1] || '';
     const desc = htmlContentToMarkdown(rawDesc);
+    const { images, attachments } = extractAnnouncementMedia(rawDesc, block);
     const authorMatch =
       /<author[^>]*>[\s\S]*?<name[^>]*>([\s\S]*?)<\/name>[\s\S]*?<\/author>/i.exec(block) ||
       /<dc:creator[^>]*>([\s\S]*?)<\/dc:creator>/i.exec(block);
     const author = authorMatch ? cleanPlain(authorMatch[1]) : '';
     const linkMatch =
       /<link[^>]+href=["']([^"']+)["']/i.exec(block) || /<link[^>]*>([\s\S]*?)<\/link>/i.exec(block);
-    let url = linkMatch ? cleanPlain(linkMatch[1]) : '';
-    if (/^http:\/\/[^/]*instructure\.com\//i.test(url)) {
-      url = url.replace(/^http:\/\//i, 'https://');
-    }
+    let url = upgradeInstructureUrl(linkMatch ? cleanPlain(linkMatch[1]) : '');
     const guid = cleanPlain((/<(?:guid|id)[^>]*>([\s\S]*?)<\/(?:guid|id)>/i.exec(block) || [])[1] || '');
     const dateRaw = cleanPlain(
       (/<(?:published|pubDate|updated|dc:date)[^>]*>([\s\S]*?)<\/(?:published|pubDate|updated|dc:date)>/i.exec(block) || [])[1] || ''
@@ -318,6 +433,8 @@ export function parseRssAnnouncements(xmlText, fallbackCourse = 'Canvas') {
         timeLabel: validDt.toLocaleDateString([], { month: 'short', day: 'numeric' }),
         dueAt: validDt.getTime(),
         description: desc.slice(0, 2000),
+        images,
+        attachments,
         url,
       });
     }
@@ -529,6 +646,8 @@ export async function syncCanvasFeeds({ icsUrl = '', rssUrls = '', host = '', to
         timeLabel: item.timeLabel,
         dueAt: item.dueAt,
         description: item.description,
+        images: item.images || prev.images || [],
+        attachments: item.attachments || prev.attachments || [],
         url: item.url,
         updatedAt: Date.now(),
       });
@@ -551,6 +670,34 @@ export async function syncCanvasFeeds({ icsUrl = '', rssUrls = '', host = '', to
       added += 1;
       if (isPastOnImport) archivedPast += 1;
       if (item.type === 'announcement') newlyAddedAnnouncements.push(item);
+    }
+
+    // Smart auto-add actionable future exam/quiz/deadline announcements to Calendar
+    const actionable = isActionableAnnouncementEvent(item, todayKey);
+    if (actionable) {
+      const evUid = `ann-event:${item.externalUid}:${item.detectedDateKey}`;
+      if (!byUid.has(evUid)) {
+        const evRecord = {
+          externalUid: evUid,
+          title: item.title,
+          course: item.course || 'Canvas',
+          type: actionable.eventType,
+          source: 'canvas',
+          autoFromAnnouncement: true,
+          dateKey: item.detectedDateKey,
+          timeLabel: 'From announcement',
+          dueAt: new Date(`${item.detectedDateKey}T23:59:00`).getTime(),
+          description: String(item.description || '').slice(0, 800),
+          url: item.url || '',
+          done: false,
+          priority: actionable.eventType === 'exam' ? 'high' : 'normal',
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        };
+        await db.plannerItems.add(evRecord);
+        byUid.set(evUid, evRecord);
+        added += 1;
+      }
     }
   }
 

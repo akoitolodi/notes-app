@@ -1,0 +1,41 @@
+name: HNU Campus RSS Watcher
+
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  models: read
+
+jobs:
+  watch-campus-feeds:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Check RSS.app / FetchRSS HNU Feeds
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CAMPUS_RSS_URLS: ${{ vars.CAMPUS_RSS_URLS }}
+          AZURE_AI_ENDPOINT: ${{ secrets.AZURE_AI_ENDPOINT }}
+          AZURE_AI_KEY: ${{ secrets.AZURE_AI_KEY }}
+          AZURE_AI_MODEL: ${{ vars.AZURE_AI_MODEL }}
+        run: node scripts/watch-campus-rss.mjs
+
+      - name: Commit & Push Updated campus-alerts.json
+        run: |
+          if [ -n "$(git status --porcelain campus-alerts.json)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add campus-alerts.json
+            git commit -m "chore(campus): auto-sync HNU advisories [skip ci]"
+            git push
+          else
+            echo "No campus-alerts.json changes to push."
+          fi

@@ -120,20 +120,26 @@ function buildEmptyResponseError(lastReasoning = '') {
   return err;
 }
 
-function buildMessages({ system, user, imageDataUrl = null, history = [] } = {}) {
+function buildMessages({ system, user, imageDataUrl = null, imageDataUrls = [], history = [] } = {}) {
   const messages = [];
   if (system && String(system).trim()) messages.push({ role: 'system', content: String(system) });
   if (Array.isArray(history) && history.length > 0) messages.push(...history);
   const userText = String(user ?? '').trim();
-  if (!userText && !imageDataUrl) {
+  const imgs = [
+    ...(imageDataUrl ? [imageDataUrl] : []),
+    ...(Array.isArray(imageDataUrls) ? imageDataUrls : []),
+  ]
+    .filter(Boolean)
+    .slice(0, 5);
+  if (!userText && imgs.length === 0) {
     throw new Error('AI prompt content is empty');
   }
-  if (imageDataUrl) {
+  if (imgs.length > 0) {
     messages.push({
       role: 'user',
       content: [
-        { type: 'text', text: userText || 'Analyze this image.' },
-        { type: 'image_url', image_url: { url: imageDataUrl } },
+        { type: 'text', text: userText || (imgs.length > 1 ? 'Analyze these images.' : 'Analyze this image.') },
+        ...imgs.map(url => ({ type: 'image_url', image_url: { url } })),
       ],
     });
   } else {
@@ -884,16 +890,17 @@ export async function webSearch(query, apiKey, maxResults = 5, signal = null) {
   }
 }
 
-/** Vision request (image + prompt). Automatically routes to a vision-capable free model. */
+/** Vision request (1 or more images + prompt). Automatically routes to a vision-capable free model. */
 export async function aiVision({
   system,
   user,
-  imageDataUrl,
+  imageDataUrl = null,
+  imageDataUrls = [],
   maxTokens = 2048,
   timeoutMs = 240000,
   signal = null,
 }) {
-  const messages = buildMessages({ system, user, imageDataUrl });
+  const messages = buildMessages({ system, user, imageDataUrl, imageDataUrls });
   if (getAiMode() === 'direct') {
     return directChatWithResilience(messages, maxTokens, timeoutMs, null, false, 'vision', signal, null, null);
   }

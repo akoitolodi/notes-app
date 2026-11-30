@@ -61,6 +61,8 @@ import {
   CAMPUS_DEPTS,
   getStudentDepartment,
   setStudentDepartment,
+  getStudentSubProgram,
+  setStudentSubProgram,
   getCachedCampusAlerts,
   getTodayAndUpcomingCampusAlerts,
   syncCampusAlertsFeed,
@@ -139,6 +141,7 @@ export default function StudentHubScreen({
   // Campus / Dept advisories
   const [campusAlerts, setCampusAlerts] = useState(() => getCachedCampusAlerts());
   const [studentDept, setStudentDeptState] = useState(() => getStudentDepartment());
+  const [studentSubProgram, setStudentSubProgramState] = useState(() => getStudentSubProgram());
   const [syncingCampus, setSyncingCampus] = useState(false);
 
   useEffect(() => {
@@ -930,6 +933,23 @@ export default function StudentHubScreen({
                   </option>
                 ))}
               </select>
+              <input
+                type="text"
+                className="input-field"
+                style={{ flex: '1 1 150px', padding: '5px 8px', fontSize: 12.5 }}
+                value={studentSubProgram}
+                placeholder="Program tag (e.g. BSCS, BSN, Crim)"
+                onChange={e => {
+                  const raw = e.target.value.toUpperCase();
+                  setStudentSubProgramState(raw);
+                }}
+                onBlur={async e => {
+                  const saved = setStudentSubProgram(e.target.value);
+                  setStudentSubProgramState(saved);
+                  await syncDeadlineNotifications().catch(() => {});
+                  onChanged?.();
+                }}
+              />
             </div>
 
             {(campusSummary.todayAlert || campusSummary.upcomingAlerts.length > 0) && (

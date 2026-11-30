@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "school": "HNU",
+  "instructions": "Paste RSS.app or FetchRSS XML URLs for official HNU / College Facebook pages inside the feeds array below (or set the CAMPUS_RSS_URLS GitHub repository variable). Never put API keys here.",
+  "feeds": []
+}
