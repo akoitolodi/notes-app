@@ -80,6 +80,12 @@ import {
   isUpdateDismissed,
   UPDATE_CACHE_KEY,
 } from '../src/lib/appUpdater';
+import {
+  parseCampusMemoOffline,
+  alertAppliesToStudent,
+  evaluateCampusAdvisoryForClass,
+} from '../src/lib/campusAlerts';
+import { buildClassReminderSchedules } from '../src/lib/notifications';
 import { buildWidgetSnapshot } from '../src/lib/widgetBridge';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -373,20 +379,20 @@ describe('v3.0.0 — 5. GitHub Gist Cloud Backup, Vault Exclusion & In-App Updat
   });
 
   it('compareSemver & checkForAppUpdate detect newer GitHub release APK accurately', async () => {
-    expect(APP_VERSION).toBe('3.5.1');
-    expect(compareSemver('3.5.1', '3.5.0')).toBe(1);
-    expect(compareSemver('3.5.0', '3.5.1')).toBe(-1);
-    expect(compareSemver('v3.5.1', '3.5.1')).toBe(0);
+    expect(APP_VERSION).toBe('3.6.0');
+    expect(compareSemver('3.6.0', '3.5.1')).toBe(1);
+    expect(compareSemver('3.5.1', '3.6.0')).toBe(-1);
+    expect(compareSemver('v3.6.0', '3.6.0')).toBe(0);
 
     const upd = await checkForAppUpdate({
-      currentVersion: '3.5.0',
+      currentVersion: '3.5.1',
       fetchImpl: async () => ({
         ok: true,
         json: async () => ({
-          tag_name: 'v3.5.1',
-          name: 'Notes by Bai v3.5.1',
-          body: 'Chat Multi-File & Image Vision Attachments',
-          html_url: 'https://github.com/akoitolodi/notes-app/releases/tag/v3.5.1',
+          tag_name: 'v3.6.0',
+          name: 'Notes by Bai v3.6.0',
+          body: 'HNU Campus Alerts Feed, Dept Scope & Auto-Alarm Muting',
+          html_url: 'https://github.com/akoitolodi/notes-app/releases/tag/v3.6.0',
           assets: [{ name: 'Notes-by-Bai.apk', browser_download_url: 'https://example.com/app.apk' }],
         }),
       }),
@@ -827,5 +833,62 @@ describe('v3.5.0 — Bug Reporter, Auto-Updater & Native Interactive Topic Studi
     const featSrc = fs.readFileSync(path.join(root, 'src/lib/aiFeatures.js'), 'utf8');
     expect(featSrc).toContain('ATTACHED CHAT FILES');
     expect(featSrc).toContain('imageDataUrl');
+  });
+});
+
+describe('v3.6.0 — HNU Campus Alerts, Dept Scope & Auto-Muted Class Alarms', () => {
+  it('parseCampusMemoOffline detects full suspension, online shift, afternoon cutoff & college scope', () => {
+    const now = new Date(2026, 10, 30, 7, 30, 0); // 2026-11-30
+    const full = parseCampusMemoOffline('HNU Advisory: No classes tomorrow due to typhoon signal', now);
+    expect(full.type).toBe('no_classes');
+    expect(full.date).toBe('2026-12-01');
+    expect(full.scope).toBe('ALL');
+
+    const online = parseCampusMemoOffline('CCS Advisory: All IT & CS classes shifted to online asynchronous today.', now);
+    expect(online.type).toBe('online_async');
+    expect(online.scope).toBe('CCS');
+
+    const partial = parseCampusMemoOffline('CON Notice: Afternoon classes suspended starting 1:00 PM on December 2, 2026.', now);
+    expect(partial.type).toBe('partial_suspension');
+    expect(partial.afterTime).toBe('13:00');
+    expect(partial.scope).toBe('CON');
+    expect(partial.date).toBe('2026-12-02');
+  });
+
+  it('filters alerts by college/department and automatically mutes or tags class reminders', () => {
+    const courses = [{ id: 1, code: 'NET 101A', name: 'Networking 1' }];
+    expect(alertAppliesToStudent({ scope: 'CON' }, 'CCS', courses)).toBe(false);
+    expect(alertAppliesToStudent({ scope: 'CCS' }, 'CCS', courses)).toBe(true);
+    expect(alertAppliesToStudent({ scope: 'ALL' }, 'CCS', courses)).toBe(true);
+
+    // 2026-11-30 is Monday (dow = 1)
+    const nowMon = new Date(2026, 10, 30, 6, 0, 0).getTime();
+    const schedRows = [
+      { id: 10, courseId: 1, subject: 'NET 101A', dayOfWeek: 1, startTime: '08:00', endTime: '09:30' },
+      { id: 11, courseId: 1, subject: 'NET 101A', dayOfWeek: 1, startTime: '14:00', endTime: '15:30' },
+    ];
+
+    // Full-day no_classes mutes BOTH Monday classes
+    const mutedAll = buildClassReminderSchedules(courses, schedRows, [], nowMon, {
+      studentDept: 'CCS',
+      campusAlerts: [{ id: 'a1', title: 'Typhoon', type: 'no_classes', date: '2026-11-30', endDate: '2026-11-30', scope: 'ALL' }],
+    });
+    expect(mutedAll).toHaveLength(0);
+
+    // Partial afternoon suspension (>= 13:00) keeps 08:00 AM and mutes 02:00 PM
+    const partial = buildClassReminderSchedules(courses, schedRows, [], nowMon, {
+      studentDept: 'CCS',
+      campusAlerts: [{ id: 'a2', title: 'Event', type: 'partial_suspension', date: '2026-11-30', endDate: '2026-11-30', afterTime: '13:00', scope: 'CCS' }],
+    });
+    expect(partial).toHaveLength(1);
+    expect(partial[0].body).toContain('8:00');
+
+    // online_async keeps schedules and marks Online/Async clearly
+    const online = buildClassReminderSchedules(courses, schedRows, [], nowMon, {
+      studentDept: 'CCS',
+      campusAlerts: [{ id: 'a3', title: 'Online Day', type: 'online_async', date: '2026-11-30', endDate: '2026-11-30', scope: 'ALL' }],
+    });
+    expect(online).toHaveLength(2);
+    expect(online[0].body).toContain('Online/Async');
   });
 });

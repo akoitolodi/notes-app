@@ -57,6 +57,16 @@ import {
   resolveGecModalityForDate,
   getGecPeriodSummaryForDate,
 } from '../lib/gecSchedule';
+import {
+  CAMPUS_DEPTS,
+  getStudentDepartment,
+  setStudentDepartment,
+  getCachedCampusAlerts,
+  getTodayAndUpcomingCampusAlerts,
+  syncCampusAlertsFeed,
+  subscribeCampusAlerts,
+  alertAppliesToStudent,
+} from '../lib/campusAlerts';
 import CourseScheduleView from './course/CourseScheduleView';
 import MarkdownContent from './ui/MarkdownContent';
 import { useDialog } from './ui/DialogProvider';
@@ -64,6 +74,7 @@ import { useDialog } from './ui/DialogProvider';
 const SchedulePdfImportSheet = lazy(() => import('./course/SchedulePdfImportSheet'));
 const SchoolCalendarImportSheet = lazy(() => import('./planner/SchoolCalendarImportSheet'));
 const GecScheduleImportSheet = lazy(() => import('./planner/GecScheduleImportSheet'));
+const CampusMemoSheet = lazy(() => import('./course/CampusMemoSheet'));
 
 const DAYS_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const TIMETABLE_DAYS = [
@@ -123,6 +134,16 @@ export default function StudentHubScreen({
   const [schedulePdfOpen, setSchedulePdfOpen] = useState(false);
   const [calendarImportOpen, setCalendarImportOpen] = useState(false);
   const [gecImportOpen, setGecImportOpen] = useState(false);
+  const [campusMemoOpen, setCampusMemoOpen] = useState(false);
+
+  // Campus / Dept advisories
+  const [campusAlerts, setCampusAlerts] = useState(() => getCachedCampusAlerts());
+  const [studentDept, setStudentDeptState] = useState(() => getStudentDepartment());
+  const [syncingCampus, setSyncingCampus] = useState(false);
+
+  useEffect(() => {
+    return subscribeCampusAlerts(list => setCampusAlerts(list || []));
+  }, []);
 
   // Calendar state
   const todayKey = localDateKey();
@@ -494,13 +515,27 @@ export default function StudentHubScreen({
     return map;
   }, [classes]);
 
-  const officialVisibleEvents = useMemo(
-    () =>
-      filterCalendarEventsForDisplay(schoolCalendar).map(ev => ({
-        ...ev,
-        title: sanitizeCalendarTitle(ev.title) || ev.title,
-      })),
-    [schoolCalendar]
+  const officialVisibleEvents = useMemo(() => {
+    const base = filterCalendarEventsForDisplay(schoolCalendar).map(ev => ({
+      ...ev,
+      title: sanitizeCalendarTitle(ev.title) || ev.title,
+    }));
+    const campusMapped = (campusAlerts || [])
+      .filter(a => a && alertAppliesToStudent(a, studentDept, coursesList))
+      .map(a => ({
+        eventKey: `campus:${a.id}`,
+        title: `${a.type === 'no_classes' ? 'No Classes' : a.type === 'online_async' ? 'Online/Async' : 'Partial Susp.'}: ${a.title}`,
+        startDate: a.date,
+        endDate: a.endDate || a.date,
+        kind: a.type === 'no_classes' || a.type === 'partial_suspension' ? 'no-class' : 'event',
+        source: 'campus-alert',
+      }));
+    return [...campusMapped, ...base];
+  }, [schoolCalendar, campusAlerts, studentDept, coursesList]);
+
+  const campusSummary = useMemo(
+    () => getTodayAndUpcomingCampusAlerts(campusAlerts, studentDept, coursesList, todayKey),
+    [campusAlerts, studentDept, coursesList, todayKey]
   );
 
   const cleanSchoolName = useMemo(
@@ -827,6 +862,111 @@ export default function StudentHubScreen({
       {/* ============ TAB 2: OFFICIAL SCHOOL CALENDAR + MONTH GRID ============ */}
       {tab === 'calendar' && (
         <div style={{ paddingBottom: 24 }}>
+          {/* Campus & Department No-Classes Feed Card */}
+          <div className="list-group settings-group" style={{ marginTop: 4, marginBottom: 10 }}>
+            <div className="flex items-center justify-between gap-8" style={{ flexWrap: 'wrap' }}>
+              <div>
+                <div className="settings-label" style={{ margin: 0 }}>
+                  Campus &amp; Dept Alerts (Auto-Mute Alarms)
+                </div>
+                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 2 }}>
+                  Syncs shared HNU &amp; department memos automatically.
+                </div>
+              </div>
+              <div className="flex gap-6" style={{ flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="row-action-chip"
+                  disabled={syncingCampus}
+                  onClick={async () => {
+                    setSyncingCampus(true);
+                    try {
+                      const res = await syncCampusAlertsFeed({ force: true });
+                      setCampusAlerts(res.alerts || []);
+                      await syncDeadlineNotifications().catch(() => {});
+                      toast(
+                        res.newAlerts?.length > 0
+                          ? `Loaded ${res.newAlerts.length} new campus alert(s)!`
+                          : 'Campus alerts up to date',
+                        { type: 'success' }
+                      );
+                    } catch (err) {
+                      toast(err.message || 'Could not refresh alerts', { type: 'error' });
+                    } finally {
+                      setSyncingCampus(false);
+                    }
+                  }}
+                >
+                  <RefreshCw size={12} className={syncingCampus ? 'spin' : ''} /> Refresh Feed
+                </button>
+                <button
+                  type="button"
+                  className="row-action-chip active-chip"
+                  onClick={() => setCampusMemoOpen(true)}
+                >
+                  <Megaphone size={12} /> Scan / Broadcast Memo
+                </button>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-8 mt-8" style={{ flexWrap: 'wrap' }}>
+              <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-secondary)' }}>
+                My College / Dept:
+              </span>
+              <select
+                className="input-field"
+                style={{ flex: '1 1 180px', padding: '5px 8px', fontSize: 12.5 }}
+                value={studentDept}
+                onChange={async e => {
+                  const next = setStudentDepartment(e.target.value);
+                  setStudentDeptState(next);
+                  await syncDeadlineNotifications().catch(() => {});
+                  onChanged?.();
+                }}
+              >
+                {CAMPUS_DEPTS.map(d => (
+                  <option key={d.code} value={d.code}>
+                    {d.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {(campusSummary.todayAlert || campusSummary.upcomingAlerts.length > 0) && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 10 }}>
+                {[
+                  ...(campusSummary.todayAlert ? [campusSummary.todayAlert] : []),
+                  ...campusSummary.upcomingAlerts,
+                ].map(a => (
+                  <div key={a.id} className="campus-alert-row">
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div className="flex items-center gap-6" style={{ flexWrap: 'wrap' }}>
+                        <span className={`campus-alert-pill tone-${a.type}`}>
+                          {a.type === 'no_classes'
+                            ? 'NO CLASSES'
+                            : a.type === 'online_async'
+                              ? 'ONLINE / ASYNC'
+                              : `SUSPENDED FROM ${a.afterTime || '12:00'}`}
+                        </span>
+                        <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-secondary)' }}>
+                          {a.date}
+                          {a.endDate && a.endDate !== a.date ? ` – ${a.endDate}` : ''} ·{' '}
+                          {a.scope === 'ALL' ? 'All HNU' : a.scope}
+                        </span>
+                      </div>
+                      <div style={{ fontSize: 13, fontWeight: 750, marginTop: 3 }}>{a.title}</div>
+                      {a.summary && (
+                        <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 2 }}>
+                          {a.summary}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
           {/* Official School Calendar Hero Card */}
           <div className="school-cal-hero">
             <div className="flex items-start justify-between gap-8" style={{ flexWrap: 'wrap' }}>
@@ -1603,6 +1743,19 @@ export default function StudentHubScreen({
             existingGec={gecSchedule}
             onClose={() => setGecImportOpen(false)}
             onApplied={() => {
+              onChanged?.();
+              refreshData();
+            }}
+          />
+        </Suspense>
+      )}
+      {campusMemoOpen && (
+        <Suspense fallback={null}>
+          <CampusMemoSheet
+            courses={coursesList}
+            onClose={() => setCampusMemoOpen(false)}
+            onApplied={() => {
+              setCampusAlerts(getCachedCampusAlerts());
               onChanged?.();
               refreshData();
             }}

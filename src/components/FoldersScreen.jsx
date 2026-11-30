@@ -72,6 +72,12 @@ import {
   markAllAnnouncementsRead,
   snoozeInAppBanner,
 } from '../lib/notifications';
+import {
+  getCachedCampusAlerts,
+  getStudentDepartment,
+  getTodayAndUpcomingCampusAlerts,
+  subscribeCampusAlerts,
+} from '../lib/campusAlerts';
 import { SETUP_BANNER_DISMISSED_KEY } from '../lib/onboarding';
 import {
   resolveScheduleEntries,
@@ -220,6 +226,7 @@ export default function FoldersScreen({
   const [upNextClass, setUpNextClass] = useState(() => initialCache?.upNextClass || null);
   const [todaySchedule, setTodaySchedule] = useState(() => initialCache?.todaySchedule || []);
   const [gecBanner, setGecBanner] = useState(() => initialCache?.gecBanner || null);
+  const [todayCampusAlert, setTodayCampusAlert] = useState(null);
   const [syncingAnn, setSyncingAnn] = useState(false);
   const [alertSummary, setAlertSummary] = useState(null);
   const [newCanvasFilesCount, setNewCanvasFilesCount] = useState(() => readCachedNewCanvasFileCount());
@@ -358,6 +365,13 @@ export default function FoldersScreen({
       setUpNextClass(nextUpSummary);
       setTodaySchedule(nextTodaySchedule);
       setGecBanner(nextGecBanner);
+      const { todayAlert } = getTodayAndUpcomingCampusAlerts(
+        getCachedCampusAlerts(),
+        getStudentDepartment(),
+        crs,
+        todayKey
+      );
+      setTodayCampusAlert(todayAlert);
 
       writeHomeCache({
         summary: { ...homeSum, vaultFolders: [] },
@@ -403,6 +417,10 @@ export default function FoldersScreen({
   useEffect(() => {
     refresh();
   }, [refresh, refreshKey]);
+
+  useEffect(() => {
+    return subscribeCampusAlerts(() => refresh());
+  }, [refresh]);
 
   useEffect(() => {
     const onFilesUpdated = () => setNewCanvasFilesCount(readCachedNewCanvasFileCount());
@@ -802,6 +820,35 @@ export default function FoldersScreen({
             ))
           )}
         </div>
+      )}
+
+      {/* 0. Official Campus / Department No-Classes or Online Today Banner */}
+      {todayCampusAlert && (
+        <button
+          type="button"
+          className={`campus-advisory-banner tone-${todayCampusAlert.type}`}
+          onClick={() => onOpenPlanner?.('calendar')}
+        >
+          <div style={{ minWidth: 0, flex: 1 }}>
+            <div className="campus-advisory-eyebrow">
+              <span>
+                {todayCampusAlert.type === 'no_classes'
+                  ? 'NO CLASSES TODAY · ALARMS MUTED'
+                  : todayCampusAlert.type === 'online_async'
+                    ? 'CLASSES SHIFTED TO ONLINE / ASYNC'
+                    : `CLASSES SUSPENDED FROM ${todayCampusAlert.afterTime || '12:00'}`}
+              </span>
+              <span className="campus-scope-pill">
+                {todayCampusAlert.scope === 'ALL' ? 'All HNU' : todayCampusAlert.scope}
+              </span>
+            </div>
+            <div className="campus-advisory-title">{todayCampusAlert.title}</div>
+            {todayCampusAlert.summary && (
+              <div className="campus-advisory-sub">{todayCampusAlert.summary}</div>
+            )}
+          </div>
+          <ChevronRight size={17} style={{ flexShrink: 0, opacity: 0.7 }} />
+        </button>
       )}
 
       {/* 1. Compact 1-Line Smart Context Strip (Live/Next Class, Due Review, New Prof Files, or Urgent Task) */}

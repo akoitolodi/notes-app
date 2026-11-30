@@ -56,6 +56,7 @@ const ThemeStudioScreen = lazy(() => import('./components/ThemeStudioScreen'));
 const OnboardingGuideModal = lazy(() => import('./components/OnboardingGuideModal'));
 const ToolsHubScreen = lazy(() => import('./components/ToolsHubScreen'));
 const SyllabusStudioScreen = lazy(() => import('./components/SyllabusStudioScreen'));
+const CampusMemoSheet = lazy(() => import('./components/course/CampusMemoSheet'));
 
 function ScreenLoading({ label = 'Loading…' }) {
   return (
@@ -86,6 +87,7 @@ export default function App() {
   const [coursesOpenCanvasFiles, setCoursesOpenCanvasFiles] = useState(false);
   const [plannerInitialTab, setPlannerInitialTab] = useState('timetable');
   const [sharedImport, setSharedImport] = useState(null); // { file?, text?, title? } from Android Share Target
+  const [campusMemoShare, setCampusMemoShare] = useState(null); // { file?, text? } for 1-tap FB memo scan
   const [onboardingModal, setOnboardingModal] = useState(null); // null | 'wizard' | 'guide'
   const { toast } = useDialog();
   const [sidebarTick, setSidebarTick] = useState(0);
@@ -126,6 +128,22 @@ export default function App() {
         .then(res => {
           if (live && res?.hasUpdate && !isUpdateDismissed(res.latestVersion)) {
             setAvailableUpdate(res);
+          }
+        })
+        .catch(() => {});
+
+      import('./lib/campusAlerts')
+        .then(async ca => {
+          const res = await ca.syncCampusAlertsFeed();
+          if (!live || !res?.newAlerts?.length) return;
+          const courses = await db.courses.toArray().catch(() => []);
+          const myDept = ca.getStudentDepartment();
+          const relevantNew = res.newAlerts.filter(a => ca.alertAppliesToStudent(a, myDept, courses));
+          if (relevantNew.length > 0) {
+            const notifMod = await import('./lib/notifications').catch(() => null);
+            await notifMod?.notifyNewCampusAlert?.(relevantNew[0]);
+            await notifMod?.syncDeadlineNotifications?.();
+            bumpSidebar();
           }
         })
         .catch(() => {});
@@ -1134,7 +1152,27 @@ export default function App() {
               bumpSidebar();
               handleOpenCourses({ section: 'schedule' });
             }}
+            onScanAsCampusMemo={payload => {
+              setSharedImport(null);
+              setCampusMemoShare({
+                file: payload?.file || sharedImport.file || null,
+                text: payload?.text || sharedImport.text || '',
+              });
+            }}
             onClose={() => setSharedImport(null)}
+          />
+        </Suspense>
+      )}
+      {campusMemoShare && (
+        <Suspense fallback={null}>
+          <CampusMemoSheet
+            initialFile={campusMemoShare.file || null}
+            initialText={campusMemoShare.text || ''}
+            onClose={() => setCampusMemoShare(null)}
+            onApplied={() => {
+              setCampusMemoShare(null);
+              bumpSidebar();
+            }}
           />
         </Suspense>
       )}

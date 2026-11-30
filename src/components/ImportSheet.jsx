@@ -50,6 +50,7 @@ export default function ImportSheet({
   onImported,
   onImportedToCourse = null,
   onImportedSchedule = null,
+  onScanAsCampusMemo = null,
   onClose,
 }) {
   const { toast } = useDialog();
@@ -712,6 +713,20 @@ export default function ImportSheet({
             <FileUp size={16} /> {busy ? 'Importing…' : destination === 'course' ? 'Save to Course' : 'Import Note'}
           </button>
         </div>
+        {onScanAsCampusMemo && !busy && (
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            style={{ width: '100%', marginTop: 8 }}
+            onClick={() => {
+              const f = selectedFiles[0] || ocrFiles[0] || initialFile || null;
+              const txt = pasteMarkdown.trim() || initialPastedText || '';
+              onScanAsCampusMemo({ file: f, text: txt });
+            }}
+          >
+            Official HNU / Dept Facebook Memo? Scan &amp; Broadcast No-Classes Alert →
+          </button>
+        )}
         {mode === 'file' &&
           selectedFiles.length === 1 &&
           /\.pdf$/i.test(selectedFiles[0]?.name || '') &&

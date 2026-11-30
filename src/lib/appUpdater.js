@@ -2,7 +2,7 @@
  * appUpdater.js — In-App GitHub Release Update Checker for Notes by Bai.
  */
 
-export const APP_VERSION = '3.5.1';
+export const APP_VERSION = '3.6.0';
 export const GITHUB_REPO = 'akoitolodi/notes-app';
 export const UPDATE_CACHE_KEY = 'aicn:lastUpdateCheck:v1';
 export const UPDATE_DISMISS_KEY = 'aicn:dismissedUpdateTag:v1';

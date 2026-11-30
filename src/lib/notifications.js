@@ -16,6 +16,11 @@ import {
   getScheduleFilterMode,
 } from './scheduleView';
 import { matchAnnouncementToCourse } from './announcementSchedule';
+import {
+  getCachedCampusAlerts,
+  getStudentDepartment,
+  evaluateCampusAdvisoryForClass,
+} from './campusAlerts';
 
 let _localNotifMod = null;
 async function loadLocalNotifications() {
@@ -268,7 +273,13 @@ export function buildClassReminderSchedules(
   scheduleRows = [],
   unreadAnnouncements = [],
   nowMs = Date.now(),
-  { leadMinutes = 10, persistent = false, filterMode = getScheduleFilterMode() } = {}
+  {
+    leadMinutes = 10,
+    persistent = false,
+    filterMode = getScheduleFilterMode(),
+    campusAlerts = getCachedCampusAlerts(),
+    studentDept = getStudentDepartment(),
+  } = {}
 ) {
   const entries = filterScheduleEntries(resolveScheduleEntries(courses, scheduleRows), filterMode);
   if (entries.length === 0) return [];
@@ -330,7 +341,18 @@ export function buildClassReminderSchedules(
         unreadCount > 0
           ? ` · ${unreadCount} unread post${unreadCount === 1 ? '' : 's'}`
           : '';
-      const body = `${timeRange}${teacherHint}${unreadHint}`;
+      const dayDateKey = localDateKey(new Date(classStart));
+      const advisory = evaluateCampusAdvisoryForClass(campusAlerts, {
+        dateKey: dayDateKey,
+        startMin: e.startMin,
+        studentDept,
+        courses,
+      });
+      if (advisory.action === 'mute') {
+        continue; // Class suspended on this date/time window -> auto-mute alarm!
+      }
+      const onlineTag = advisory.action === 'online' ? '💻 Online/Async · ' : '';
+      const body = `${onlineTag}${timeRange}${teacherHint}${unreadHint}`;
 
       const triggerAt = classStart - lead * 60 * 1000;
       const isImminentNow = offset === 0 && nowMs >= triggerAt && nowMs < classEnd;
@@ -341,8 +363,8 @@ export function buildClassReminderSchedules(
           id: stableNotifId(`class-now:${e.baseCode}:${e.dayOfWeek}:${e.startTime}`),
           title:
             nowMs < classStart
-              ? `🔔 Class in ${minsLeft}m: ${e.code}${roomPart}`
-              : `🔔 In Class Now: ${e.code}${roomPart}`,
+              ? `${onlineTag ? '💻 ' : '🔔 '}Class in ${minsLeft}m: ${e.code}${roomPart}`
+              : `${onlineTag ? '💻 ' : '🔔 '}In Class Now: ${e.code}${roomPart}`,
           body,
           at: null,
           recurringOn: null,
@@ -358,7 +380,7 @@ export function buildClassReminderSchedules(
       const futureTriggerAt = triggerAt <= nowMs + 60000 ? triggerAt + 7 * DAY_MS : triggerAt;
       out.push({
         id: stableNotifId(`class:${e.baseCode}:${e.dayOfWeek}:${e.startTime}`),
-        title: `${persist ? '🔔 ' : ''}Class in ${lead}m: ${e.code}${roomPart}`,
+        title: `${onlineTag ? '💻 Online · ' : persist ? '🔔 ' : ''}Class in ${lead}m: ${e.code}${roomPart}`,
         body,
         at: futureTriggerAt,
         recurringOn,
@@ -517,6 +539,47 @@ export async function syncDeadlineNotifications() {
     return { scheduledCount: merged.length, stickyActive: Boolean(sticky) };
   } catch {
     return { scheduledCount: 0, stickyActive: false };
+  }
+}
+
+/** Fire an immediate native/web notification when Campus Alerts receives a relevant memo. */
+export async function notifyNewCampusAlert(alert) {
+  if (!alert || !alert.title) return;
+  const cfg = getNotificationSettings();
+  if (!cfg.enabled) return;
+
+  const badge =
+    alert.type === 'no_classes'
+      ? '🛑 No Classes'
+      : alert.type === 'online_async'
+        ? '💻 Online / Async'
+        : `⏰ Suspended ${alert.afterTime ? `from ${alert.afterTime}` : ''}`.trim();
+  const title = `${badge}: ${alert.title}`;
+  const body = `${alert.date}${alert.scope && alert.scope !== 'ALL' ? ` · ${alert.scope}` : ' · All HNU'}${alert.summary ? ` — ${alert.summary.slice(0, 120)}` : ''}`;
+
+  try {
+    const { plugin: localNotifs } = await loadLocalNotifications();
+    if (localNotifs) {
+      const perm = await localNotifs.checkPermissions();
+      if (perm?.display === 'granted') {
+        await localNotifs.schedule({
+          notifications: [
+            {
+              id: stableNotifId(`campus:${alert.id || alert.date}:${alert.title}`),
+              title,
+              body,
+              autoCancel: true,
+            },
+          ],
+        });
+      }
+      return;
+    }
+    if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+      new Notification(title, { body });
+    }
+  } catch {
+    // non-fatal
   }
 }
 
