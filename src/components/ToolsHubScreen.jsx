@@ -13,6 +13,7 @@ import {
   Settings,
   ChevronRight,
   Sparkles,
+  Network,
 } from 'lucide-react';
 import { isDevToolkitEnabled, isLearnCodingEnabled } from '../lib/aiConfig';
 
@@ -24,6 +25,7 @@ export default function ToolsHubScreen({
   onOpenToolkit,
   onOpenSubjects,
   onOpenSyllabus,
+  onOpenGraph,
   onOpenThemes,
   onOpenSettings,
   onOpenNote,
@@ -114,6 +116,19 @@ export default function ToolsHubScreen({
           </div>
           <ChevronRight size={17} className="tools-hub-chevron" />
         </button>
+
+        {onOpenGraph && (
+          <button type="button" className="tools-lab-row" onClick={onOpenGraph}>
+            <div className="tools-hub-icon">
+              <Network size={18} />
+            </div>
+            <div className="tools-hub-body">
+              <div className="tools-hub-title">Knowledge Graph</div>
+              <div className="tools-hub-sub">Visual map of [[Wiki-Links]], topic hubs &amp; orphan notes</div>
+            </div>
+            <ChevronRight size={17} className="tools-hub-chevron" />
+          </button>
+        )}
       </div>
 
       <div className="section-heading">Session Capture</div>

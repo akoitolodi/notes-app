@@ -38,6 +38,7 @@ import {
 } from '../lib/examPaper';
 import { db, updateNote, logStudyActivity } from '../store/db';
 import { getLearnerContextDigest, recordLearningSignal } from '../lib/learnerMemory';
+import { extractMissedExamCards, recordWeakSpotCards } from '../lib/weakSpotsDeck';
 import MarkdownContent from './ui/MarkdownContent';
 import { useDialog } from './ui/DialogProvider';
 
@@ -260,6 +261,19 @@ export default function ExamPaperScreen({
               }).catch(() => {});
             }
           }
+        }
+        const missed = extractMissedExamCards(paper, report, {
+          subject: subjectName,
+          examTitle,
+          sourceNoteId: sourceNote?.id ?? null,
+        });
+        if (missed.length > 0) {
+          const ws = recordWeakSpotCards(missed);
+          const count = ws.added + ws.reinforced;
+          toast(`Graded! ${count} missed item${count === 1 ? '' : 's'} added to your Weak Spots Deck.`, {
+            type: 'success',
+          });
+          return;
         }
       } catch {
         // non-fatal

@@ -20,6 +20,7 @@ import {
   Check,
   FileUp,
   LayoutTemplate,
+  FileDown,
 } from 'lucide-react';
 import {
   getNotesInFolder,
@@ -410,6 +411,27 @@ export default function NotesListScreen({
     refresh();
   };
 
+  const [cramExporting, setCramExporting] = useState(false);
+
+  const handleExportCramSheet = async () => {
+    if (cramExporting || !notes.length) return;
+    setCramExporting(true);
+    try {
+      const { exportFolderCramSheetPDF } = await import('../lib/cramSheetPdf');
+      const res = await exportFolderCramSheetPDF({ folderName: folder.name, notes });
+      if (res !== 'cancelled') {
+        toast(
+          res === 'shared' ? 'Shared 1-Page Cram Sheet PDF!' : 'Downloaded 1-Page Cram Sheet PDF!',
+          { type: 'success' }
+        );
+      }
+    } catch (err) {
+      toast(`Cram Sheet export failed: ${err?.message || 'Error'}`, { type: 'error' });
+    } finally {
+      setCramExporting(false);
+    }
+  };
+
   const SORT_LABEL = {
     edited: 'Date edited',
     created: 'Date created',
@@ -428,6 +450,18 @@ export default function NotesListScreen({
           <ChevronLeft size={20} /> Folders
         </button>
         <div className="flex items-center gap-6">
+          {!(folder.isSystemVault || folder.mode === 'vault') && notes.length > 0 && (
+            <button
+              type="button"
+              className="navbar-btn"
+              aria-label="Export 1-Page Cram Sheet PDF"
+              title="Export 1-Page Printable Cram Sheet PDF"
+              disabled={cramExporting}
+              onClick={handleExportCramSheet}
+            >
+              <FileDown size={18} />
+            </button>
+          )}
           <button
             type="button"
             className="navbar-btn"

@@ -27,6 +27,7 @@ import {
   clearLearnerMemory,
 } from '../lib/learnerMemory';
 import { buildUserPatternProfile } from '../lib/userPatterns';
+import { getWeakSpotCards, rateWeakSpotCard } from '../lib/weakSpotsDeck';
 import {
   scheduleCard,
   previewIntervals,
@@ -66,6 +67,7 @@ export default function ReviewDashboardScreen({ onBack, onOpenNote, onChanged })
   const [memoryRows, setMemoryRows] = useState([]);
   const [patternProfile, setPatternProfile] = useState(null);
   const [audioCardsOpen, setAudioCardsOpen] = useState(false);
+  const [weakSpots, setWeakSpots] = useState([]);
 
   const loadDeck = useCallback(async () => {
     setLoading(true);
@@ -78,6 +80,7 @@ export default function ReviewDashboardScreen({ onBack, onOpenNote, onChanged })
       db.bugLogs.toArray().catch(() => []),
     ]);
     setSummary(data);
+    setWeakSpots(getWeakSpotCards());
     setMemoryRows(mem);
     setPatternProfile(
       buildUserPatternProfile({
@@ -107,7 +110,12 @@ export default function ReviewDashboardScreen({ onBack, onOpenNote, onChanged })
     const now = Date.now();
     const nextState = scheduleCard(currentItem.state, rating, now);
 
-    await saveCardReviewResult(currentItem.noteId, currentItem.cardIndex, nextState);
+    if (currentItem.isWeakSpot) {
+      rateWeakSpotCard(currentItem.weakSpotId, rating, now);
+      setWeakSpots(getWeakSpotCards());
+    } else {
+      await saveCardReviewResult(currentItem.noteId, currentItem.cardIndex, nextState);
+    }
     logStudyActivity('reviews', 1).catch(() => {});
     recordLearningSignal({
       subject: currentItem.folderName || currentItem.subject || 'General',
@@ -154,7 +162,17 @@ export default function ReviewDashboardScreen({ onBack, onOpenNote, onChanged })
     setSessionReviewed(0);
   };
 
+  const startWeakSpotsDrill = () => {
+    const cards = getWeakSpotCards();
+    if (cards.length === 0) return;
+    setQueue(cards);
+    setPracticeMode(true);
+    setFlipped(false);
+    setSessionReviewed(0);
+  };
+
   const handleJumpToNote = async item => {
+    if (!item?.noteId) return;
     const freshNote = await db.notes.get(item.noteId);
     if (!freshNote) return;
     const f = item.folderId ? await db.folders.get(item.folderId) : null;
@@ -250,7 +268,16 @@ export default function ReviewDashboardScreen({ onBack, onOpenNote, onChanged })
               </div>
             )}
 
-            <div className="flex gap-8" style={{ marginTop: 16 }}>
+            <div className="flex gap-8" style={{ marginTop: 16, flexWrap: 'wrap' }}>
+              {weakSpots.length > 0 && (
+                <button
+                  type="button"
+                  className="btn btn-primary flex-1"
+                  onClick={startWeakSpotsDrill}
+                >
+                  <Flame size={15} /> Drill Weak Spots ({weakSpots.length})
+                </button>
+              )}
               <button
                 type="button"
                 className="btn btn-secondary flex-1"
@@ -258,7 +285,7 @@ export default function ReviewDashboardScreen({ onBack, onOpenNote, onChanged })
               >
                 <RotateCcw size={15} /> Practice all ({summary.totalCards})
               </button>
-              <button type="button" className="btn btn-primary flex-1" onClick={onBack}>
+              <button type="button" className="btn btn-secondary flex-1" onClick={onBack}>
                 Done
               </button>
             </div>
@@ -298,7 +325,7 @@ export default function ReviewDashboardScreen({ onBack, onOpenNote, onChanged })
                   <span className="flashcard-side-label" style={{ marginBottom: 0 }}>
                     {flipped ? 'Answer' : 'Question'}
                   </span>
-                  <span className="tag-pill">{currentItem.folderName}</span>
+                  <span className="tag-pill">{currentItem.isWeakSpot ? `Weak Spot · Missed ${currentItem.missCount}x` : currentItem.folderName}</span>
                 </div>
                 <div className="flashcard-body">
                   <MarkdownContent

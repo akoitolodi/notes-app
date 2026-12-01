@@ -55,6 +55,7 @@ const AnnouncementsScreen = lazy(() => import('./components/AnnouncementsScreen'
 const ThemeStudioScreen = lazy(() => import('./components/ThemeStudioScreen'));
 const OnboardingGuideModal = lazy(() => import('./components/OnboardingGuideModal'));
 const ToolsHubScreen = lazy(() => import('./components/ToolsHubScreen'));
+const KnowledgeGraphScreen = lazy(() => import('./components/KnowledgeGraphScreen'));
 const SyllabusStudioScreen = lazy(() => import('./components/SyllabusStudioScreen'));
 const CampusMemoSheet = lazy(() => import('./components/course/CampusMemoSheet'));
 
@@ -911,10 +912,24 @@ export default function App() {
             onOpenToolkit={handleOpenToolkit}
             onOpenSubjects={handleOpenSubjects}
             onOpenSyllabus={() => handleOpenSyllabus('tools')}
+            onOpenGraph={() => {
+              setScreen('graph');
+              pushHistoryEntry('graph');
+            }}
             onOpenThemes={() => handleOpenThemes('folders')}
             onOpenSettings={handleOpenSettings}
             onOpenNote={handleOpenNote}
             onChanged={bumpSidebar}
+          />
+        </Suspense>
+      );
+    }
+    if (screen === 'graph') {
+      return (
+        <Suspense fallback={<ScreenLoading label="Loading Knowledge Graph…" />}>
+          <KnowledgeGraphScreen
+            onBack={() => setScreen('tools')}
+            onOpenNote={handleOpenNote}
           />
         </Suspense>
       );
