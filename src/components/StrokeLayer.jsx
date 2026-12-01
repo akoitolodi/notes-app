@@ -14,6 +14,7 @@
  */
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { isDarkTheme } from '../theme';
+import { shouldAcceptPointerEvent } from '../lib/whiteboardOcr';
 
 export const PEN_PALETTE = [
   '#14151a',
@@ -279,6 +280,7 @@ export default function StrokeLayer({
   color = '#14151a',
   size = 'medium',
   opacity = null,
+  stylusOnly = false,
   onChange,
 }) {
   const anchorRef = useRef(null);
@@ -466,6 +468,39 @@ export default function StrokeLayer({
     }
   };
 
+  const handlePointerDown = e => {
+    if (!editable) return;
+    if (!shouldAcceptPointerEvent(e, stylusOnly)) return;
+    try {
+      e.currentTarget?.setPointerCapture?.(e.pointerId);
+    } catch {
+      // ignore capture errors on synthetic events
+    }
+    handleStart(e);
+  };
+
+  const handlePointerMove = e => {
+    if (!editable || !pointerDownRef.current) return;
+    if (!shouldAcceptPointerEvent(e, stylusOnly)) return;
+    const samples =
+      typeof e.nativeEvent?.getCoalescedEvents === 'function'
+        ? e.nativeEvent.getCoalescedEvents()
+        : null;
+    if (samples && samples.length > 1) {
+      for (const s of samples) {
+        handleMove({ clientX: s.clientX, clientY: s.clientY, preventDefault: () => {} });
+      }
+      return;
+    }
+    handleMove(e);
+  };
+
+  const handlePointerUp = e => {
+    if (!editable) return;
+    if (!shouldAcceptPointerEvent(e, stylusOnly)) return;
+    handleEnd(e);
+  };
+
   const handleStart = e => {
     if (!editable) return;
     if (e.touches && e.touches.length >= 2) {
@@ -595,13 +630,10 @@ export default function StrokeLayer({
         <canvas
           ref={canvasRef}
           style={{ width: '100%', height: '100%', display: 'block', cursor: editable ? 'crosshair' : 'default' }}
-          onTouchStart={handleStart}
-          onTouchMove={handleMove}
-          onTouchEnd={handleEnd}
-          onMouseDown={handleStart}
-          onMouseMove={handleMove}
-          onMouseUp={handleEnd}
-          onMouseLeave={handleEnd}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerUp}
         />
       </div>
 

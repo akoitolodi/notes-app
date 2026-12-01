@@ -33,6 +33,7 @@ import { isVaultUnlocked } from '../lib/vault';
 import { extractDocument, structureImportedTextWithAI } from '../lib/docImporter';
 import { detectDocKind } from '../lib/docViewerParser';
 import { htmlToCleanMarkdown } from '../lib/htmlToMarkdown';
+import { isClipUrl, clipWebUrl } from '../lib/webClipper';
 import { getPublicGoogleExportUrl, importPublicGoogleLink } from '../lib/courseExtras';
 import { matchSharedFileToCourse } from '../lib/canvasFiles';
 import { ocrImage } from '../lib/aiFeatures';
@@ -300,6 +301,17 @@ export default function ImportSheet({
             rawMarkdown: gRes.extractedText,
             kind: gRes.kind,
             pageCount: gRes.pageCount,
+            signal: controller.signal,
+          });
+          count = 1;
+        } else if (isClipUrl(trimmed)) {
+          setStatus('Clipping webpage to clean Markdown…');
+          const clipped = await clipWebUrl(trimmed, { signal: controller.signal });
+          lastResult = await saveResultItem({
+            title: pasteTitle.trim() || clipped.title,
+            rawMarkdown: clipped.markdown,
+            kind: 'page',
+            pageCount: 1,
             signal: controller.signal,
           });
           count = 1;

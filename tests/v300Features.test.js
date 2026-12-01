@@ -388,7 +388,7 @@ describe('v3.0.0 — 5. GitHub Gist Cloud Backup, Vault Exclusion & In-App Updat
   });
 
   it('compareSemver & checkForAppUpdate detect newer GitHub release APK accurately', async () => {
-    expect(APP_VERSION).toBe('3.7.0');
+    expect(APP_VERSION).toBe('4.0.0');
     expect(compareSemver('3.7.0', '3.6.0')).toBe(1);
     expect(compareSemver('3.6.0', '3.7.0')).toBe(-1);
     expect(compareSemver('v3.7.0', '3.7.0')).toBe(0);

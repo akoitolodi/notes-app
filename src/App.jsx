@@ -6,7 +6,7 @@
 import { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react';
 import { App as CapApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
-import { FileText } from 'lucide-react';
+import { FileText, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import FoldersScreen from './components/FoldersScreen';
 import AppNavShell from './components/AppNavShell';
 import { db, getNote, ensureSeeded, purgeOldTrash, noteHasContent, getHomeSummary } from './store/db';
@@ -155,8 +155,26 @@ export default function App() {
     };
   }, [ready]);
   const [isWide, setIsWide] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth >= 900 : false
+    typeof window !== 'undefined' ? window.innerWidth >= 768 : false
   );
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
+    try {
+      return localStorage.getItem('aicn:tabletSidebarCollapsed') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const toggleTabletSidebar = useCallback(() => {
+    setSidebarCollapsed(prev => {
+      const next = !prev;
+      try {
+        localStorage.setItem('aicn:tabletSidebarCollapsed', next ? 'true' : 'false');
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
 
   // Back-button interceptor ref (e.g., open modals, chat sheet, slide-up panel)
   const overlayBackRef = useRef(null);
@@ -198,7 +216,7 @@ export default function App() {
   // Track wide viewport for tablet/desktop 2-pane split view
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const mq = window.matchMedia('(min-width: 900px)');
+    const mq = window.matchMedia('(min-width: 768px)');
     const onChange = e => setIsWide(e.matches);
     setIsWide(mq.matches);
     if (mq.addEventListener) mq.addEventListener('change', onChange);
@@ -1061,7 +1079,7 @@ export default function App() {
           </button>
         </div>
       )}
-      <div className={`split-shell${isWide ? ' is-wide' : ''}${!focusedHideNav ? ' has-app-nav' : ''}`}>
+      <div className={`split-shell${isWide ? ' is-wide' : ''}${!focusedHideNav ? ' has-app-nav' : ''}${isWide && sidebarCollapsed && mainContent ? ' sidebar-collapsed' : ''}`}>
         {isWide && !focusedHideNav && (
           <AppNavShell
             activeTab={activeTab}
@@ -1102,6 +1120,17 @@ export default function App() {
           )}
         </aside>
         <main className={`split-main${!isWide && !showingMainOnMobile ? ' pane-hidden' : ''}`}>
+          {isWide && mainContent && (
+            <button
+              type="button"
+              className="tablet-sidebar-toggle"
+              onClick={toggleTabletSidebar}
+              aria-label={sidebarCollapsed ? 'Show sidebar' : 'Full-screen focus'}
+              title={sidebarCollapsed ? 'Show sidebar' : 'Hide sidebar (Full-screen focus)'}
+            >
+              {sidebarCollapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
+            </button>
+          )}
           {mainContent || (
             <div className="empty-state">
               <div className="empty-icon">

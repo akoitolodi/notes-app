@@ -5,7 +5,8 @@
  */
 import { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { Mic, Square, Sparkles, X, FilePlus2 } from 'lucide-react';
+import { Mic, Square, Sparkles, X, FilePlus2, Clock } from 'lucide-react';
+import { formatTimestamp, appendTimestampMarkersToNotes } from '../lib/lectureTimestamps';
 import {
   hasGroqTranscriptionKey,
   isMediaRecorderSupported,
@@ -31,6 +32,7 @@ export default function LectureRecorderSheet({ onSaved, onClose }) {
   const [interim, setInterim] = useState('');
   const [busy, setBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
+  const [markers, setMarkers] = useState([]);
 
   const recorderRef = useRef(null);
   const dictRef = useRef(null);
@@ -149,6 +151,17 @@ export default function LectureRecorderSheet({ onSaved, onClose }) {
     }
   };
 
+  const handleStampMarker = (label = 'Key Point') => {
+    const sec = elapsedRef.current || elapsedSec || 0;
+    const tag = formatTimestamp(sec);
+    setMarkers(prev => [...prev, { seconds: sec, label }]);
+    setTranscript(prev => {
+      const stampLine = `[${tag}] (${label})`;
+      return prev ? `${prev}\n${stampLine} ` : `${stampLine} `;
+    });
+    toast(`Stamped [${tag}] ${label}`, { type: 'info', duration: 1800 });
+  };
+
   const handleSaveAsNote = async () => {
     const clean = transcript.trim();
     if (!clean || busy) return;
@@ -160,10 +173,11 @@ export default function LectureRecorderSheet({ onSaved, onClose }) {
         transcript: clean,
         subject: targetFolder?.name || 'Lecture',
       });
+      const finalBody = appendTimestampMarkersToNotes(body, markers);
       const created = await createNote(
         targetFolder?.id ?? null,
         title,
-        body,
+        finalBody,
         targetFolder?.name || 'General'
       );
       await logStudyActivity('notes', 1);
@@ -280,6 +294,37 @@ export default function LectureRecorderSheet({ onSaved, onClose }) {
             )}
           </button>
         </div>
+
+        {recording && (
+          <div className="flex items-center gap-6 mt-8" style={{ flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => handleStampMarker('Key Point')}
+            >
+              <Clock size={13} /> Stamp [{mm}:{ss}]
+            </button>
+            <button
+              type="button"
+              className="row-action-chip"
+              onClick={() => handleStampMarker('Exam Hint')}
+            >
+              + Exam Hint
+            </button>
+            <button
+              type="button"
+              className="row-action-chip"
+              onClick={() => handleStampMarker('Formula')}
+            >
+              + Formula
+            </button>
+            {markers.length > 0 && (
+              <span className="settings-tip" style={{ margin: 0 }}>
+                {markers.length} stamped
+              </span>
+            )}
+          </div>
+        )}
 
         {statusMsg && (
           <div className="scan-indicator" style={{ marginTop: 8 }}>

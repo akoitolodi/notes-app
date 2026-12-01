@@ -14,6 +14,7 @@ import { X, Sparkles, ScanText, ZoomIn, ZoomOut, Camera as CameraIcon, Image as 
 import { resolveImageBlob, resolveImageDataUrl } from '../store/db';
 import { explainImage, ocrImage } from '../lib/aiFeatures';
 import { enhanceWhiteboardImage } from '../lib/imageEnhance';
+import { ocrWhiteboardToKatex } from '../lib/whiteboardOcr';
 import MarkdownContent from './ui/MarkdownContent';
 import { useDialog } from './ui/DialogProvider';
 
@@ -193,6 +194,26 @@ export default function ImageStrip({
       setExplanation(text);
     } catch (err) {
       toast(`Explain failed: ${err.message}`, { type: 'error' });
+    } finally {
+      setAiBusy(null);
+    }
+  };
+
+  const handleMathOcrPhoto = async () => {
+    if (!viewing || aiBusy || !onAppendText) return;
+    setAiBusy('math-ocr');
+    try {
+      const dataUrl = viewing.enhancedSrc || (await resolveImageDataUrl(viewing.img)) || viewing.src;
+      const md = await ocrWhiteboardToKatex(dataUrl, { mode: 'whiteboard' });
+      if (!md) {
+        toast('No equations or text detected on that photo.', { type: 'info' });
+        return;
+      }
+      onAppendText(md);
+      toast('Inserted KaTeX & Markdown from whiteboard!', { type: 'success' });
+      setViewing(null);
+    } catch (err) {
+      toast(`Math/Board OCR failed: ${err?.message || 'Error'}`, { type: 'error' });
     } finally {
       setAiBusy(null);
     }
@@ -399,6 +420,24 @@ export default function ImageStrip({
                     ) : (
                       <>
                         <ScanText size={15} /> Extract text (OCR)
+                      </>
+                    )}
+                  </button>
+                )}
+                {onAppendText && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={Boolean(aiBusy)}
+                    onClick={handleMathOcrPhoto}
+                  >
+                    {aiBusy === 'math-ocr' ? (
+                      <>
+                        <span className="spinner" style={{ width: 14, height: 14 }} /> Scanning Math…
+                      </>
+                    ) : (
+                      <>
+                        <Wand2 size={14} /> Math / Board OCR
                       </>
                     )}
                   </button>

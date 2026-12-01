@@ -73,6 +73,7 @@ import {
 } from './InlineComponents';
 import EditModeView from './editor/EditModeView';
 import AnnotateBar from './editor/AnnotateBar';
+import { getStylusOnlyPref, setStylusOnlyPref, renderStrokesToInkDataUrl, ocrWhiteboardToKatex } from '../lib/whiteboardOcr';
 import MarkdownContent from './ui/MarkdownContent';
 import { useDialog } from './ui/DialogProvider';
 import { PDF_STYLES, detectPdfStyle, parseNoteBlocksForPrint } from '../lib/pdfThemes';
@@ -197,6 +198,8 @@ export default function NoteEditor({
 
   // Draw mode state — remembers separate colors & opacities for Ink vs Highlighter
   const [drawMode, setDrawMode] = useState(false);
+  const [stylusOnly, setStylusOnly] = useState(() => getStylusOnlyPref());
+  const [convertingInk, setConvertingInk] = useState(false);
   const [tool, setTool] = useState('pen');
   const [penColor, setPenColor] = useState(() => (isDarkTheme() ? '#ffffff' : '#14151a'));
   const [hlColor, setHlColor] = useState('#fde047');
@@ -1685,6 +1688,7 @@ export default function NoteEditor({
               color={activeDrawColor}
               size={size}
               opacity={activeDrawOpacity}
+              stylusOnly={stylusOnly}
               onChange={updateDrawings}
             />
           )}
@@ -1768,6 +1772,40 @@ export default function NoteEditor({
           onRedo={handleStrokeRedo}
           onClear={handleStrokeClear}
           onDone={() => setDrawMode(false)}
+          stylusOnly={stylusOnly}
+          onToggleStylusOnly={() => {
+            const next = !stylusOnly;
+            setStylusOnly(next);
+            setStylusOnlyPref(next);
+            toast(next ? 'Palm Rejection ON (Stylus only)' : 'Palm Rejection OFF (Touch + Stylus)', { type: 'info', duration: 2000 });
+          }}
+          convertingInk={convertingInk}
+          onConvertInk={
+            isZeroAi
+              ? undefined
+              : async () => {
+                  if (convertingInk || drawings.strokes.length === 0) return;
+                  setConvertingInk(true);
+                  try {
+                    const inkUrl = renderStrokesToInkDataUrl(drawings.strokes);
+                    if (!inkUrl) {
+                      toast('Write something with the Pen tool first.', { type: 'info' });
+                      return;
+                    }
+                    const md = await ocrWhiteboardToKatex(inkUrl, { mode: 'ink' });
+                    if (md) {
+                      appendTextToNote(md);
+                      toast('Converted handwriting to editable text / KaTeX!', { type: 'success' });
+                    } else {
+                      toast('Could not read text from strokes.', { type: 'info' });
+                    }
+                  } catch (err) {
+                    toast(`Ink conversion failed: ${err?.message || 'Error'}`, { type: 'error' });
+                  } finally {
+                    setConvertingInk(false);
+                  }
+                }
+          }
         />
       )}
 

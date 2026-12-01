@@ -324,6 +324,58 @@ app.post('/api/canvas-proxy', async (req, res) => {
   }
 });
 
+// 1-Tap Web-to-Note Clipper local CORS relay (SSRF-guarded, public http/https only)
+app.post('/api/clip', async (req, res) => {
+  try {
+    const { url } = req.body || {};
+    if (!url || typeof url !== 'string') {
+      return res.status(400).json({ error: 'Missing URL to clip' });
+    }
+    let parsed;
+    try {
+      parsed = new URL(url.trim());
+    } catch {
+      return res.status(400).json({ error: 'Invalid URL' });
+    }
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return res.status(400).json({ error: 'Only http:// and https:// URLs can be clipped' });
+    }
+    if (
+      /^(localhost|127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|0\.0\.0\.0|\[::1\]|fc|fd)/i.test(
+        parsed.hostname
+      )
+    ) {
+      return res.status(403).json({ error: 'Private network hosts are not allowed in web clipper' });
+    }
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 25000);
+    let upstream;
+    try {
+      upstream = await fetch(parsed.toString(), {
+        method: 'GET',
+        headers: {
+          Accept: 'text/html, text/plain, application/xhtml+xml, */*',
+          'User-Agent': 'Notes-by-Bai/3.7',
+        },
+        signal: ctrl.signal,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+    const text = (await upstream.text()).slice(0, 2_000_000);
+    if (!upstream.ok) {
+      return res.status(upstream.status).json({ error: `Webpage returned HTTP ${upstream.status}` });
+    }
+    return res.json({
+      status: upstream.status,
+      contentType: upstream.headers.get('content-type') || 'text/html',
+      body: text,
+    });
+  } catch (err) {
+    return res.status(500).json({ error: err.message || 'Web clip failed' });
+  }
+});
+
 // Zero-Cloud Local Wi-Fi PC <-> Phone Sync Hub (never stores Hidden Vault or Passwords & Keys)
 const LAN_SYNC_FILE = join(__dirname, '.baidrop-lan-sync.json');
 function readLanBundle() {

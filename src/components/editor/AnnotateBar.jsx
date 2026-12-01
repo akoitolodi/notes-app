@@ -13,6 +13,8 @@ import {
   Undo2,
   Redo2,
   Trash2,
+  Hand,
+  Sparkles,
 } from 'lucide-react';
 import {
   PEN_PALETTE,
@@ -50,6 +52,10 @@ export default function AnnotateBar({
   onRedo,
   onClear,
   onDone,
+  stylusOnly = false,
+  onToggleStylusOnly,
+  onConvertInk,
+  convertingInk = false,
 }) {
   const [recentColors, setRecentColors] = useState(() => getRecentAnnotateColors());
 
@@ -104,6 +110,29 @@ export default function AnnotateBar({
         >
           <Redo2 size={16} />
         </button>
+        {onToggleStylusOnly && (
+          <button
+            type="button"
+            className={`tool-btn${stylusOnly ? ' active' : ''}`}
+            onClick={onToggleStylusOnly}
+            aria-label="Palm rejection (Stylus only)"
+            title={stylusOnly ? 'Palm Rejection ON (Stylus only)' : 'Palm Rejection OFF (Touch + Stylus)'}
+          >
+            <Hand size={16} />
+          </button>
+        )}
+        {onConvertInk && (
+          <button
+            type="button"
+            className="tool-btn"
+            onClick={onConvertInk}
+            disabled={!hasStrokes || convertingInk}
+            aria-label="Convert handwritten ink to text and KaTeX"
+            title="Convert Ink → Text / KaTeX"
+          >
+            <Sparkles size={16} />
+          </button>
+        )}
         <button
           type="button"
           className="tool-btn"
