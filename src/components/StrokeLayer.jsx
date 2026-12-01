@@ -14,7 +14,7 @@
  */
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { isDarkTheme } from '../theme';
-import { shouldAcceptPointerEvent, computeTwoFingerMidY } from '../lib/whiteboardOcr';
+import { shouldAcceptPointerEvent, computeTwoFingerMidY, isLikelyPalmTouch } from '../lib/whiteboardOcr';
 
 export const PEN_PALETTE = [
   '#14151a',
@@ -290,6 +290,7 @@ export default function StrokeLayer({
   const currentRef = useRef(null);
   const pointerDownRef = useRef(false);
   const scrollModeRef = useRef(null);
+  const singleTouchScrollRef = useRef(null);
   const activeTouchesRef = useRef(new Map());
   const moveRafRef = useRef(0);
 
@@ -447,6 +448,7 @@ export default function StrokeLayer({
     if (e.pointerType === 'touch') {
       activeTouchesRef.current.set(e.pointerId, { clientX: e.clientX, clientY: e.clientY });
       if (activeTouchesRef.current.size >= 2) {
+        singleTouchScrollRef.current = null;
         const midY = computeTwoFingerMidY(activeTouchesRef.current);
         const container = scrollElRef.current;
         pointerDownRef.current = false;
@@ -458,6 +460,17 @@ export default function StrokeLayer({
           scrollModeRef.current = {
             startMidY: midY,
             startScrollTop: container.scrollTop,
+          };
+        }
+        return;
+      }
+      if (stylusOnly && activeTouchesRef.current.size === 1) {
+        if (!isLikelyPalmTouch(e) && scrollElRef.current) {
+          singleTouchScrollRef.current = {
+            pointerId: e.pointerId,
+            startY: e.clientY,
+            startScrollTop: scrollElRef.current.scrollTop,
+            engaged: false,
           };
         }
         return;
@@ -484,6 +497,17 @@ export default function StrokeLayer({
         }
         return;
       }
+      if (stylusOnly && singleTouchScrollRef.current?.pointerId === e.pointerId) {
+        const st = singleTouchScrollRef.current;
+        const dy = e.clientY - st.startY;
+        if (!st.engaged && Math.abs(dy) >= 10) {
+          st.engaged = true;
+        }
+        if (st.engaged && scrollElRef.current) {
+          scrollElRef.current.scrollTop = st.startScrollTop - dy;
+        }
+        return;
+      }
     }
     if (!pointerDownRef.current) return;
     if (!shouldAcceptPointerEvent(e, stylusOnly)) return;
@@ -503,6 +527,9 @@ export default function StrokeLayer({
   const handlePointerUp = e => {
     if (e.pointerType === 'touch') {
       activeTouchesRef.current.delete(e.pointerId);
+      if (singleTouchScrollRef.current?.pointerId === e.pointerId) {
+        singleTouchScrollRef.current = null;
+      }
       if (scrollModeRef.current) {
         if (activeTouchesRef.current.size < 2) {
           scrollModeRef.current = null;

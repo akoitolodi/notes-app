@@ -10,6 +10,7 @@ import { memo } from 'react';
 import 'katex/dist/katex.min.css';
 import { renderKatexCached } from '../../lib/katexRender';
 import { tokenizeCode, isTableDividerRow, splitTableRow } from '../../lib/codeHighlight';
+import { parseTimestampToSeconds } from '../../lib/lectureTimestamps';
 
 function renderKatex(expr, displayMode = false) {
   return renderKatexCached(expr, displayMode);
@@ -25,13 +26,13 @@ function isSafeUrl(url) {
 export function renderInlineRich(
   text,
   keyBase = 'r',
-  { sources = null, allowHashtags = false, onTagTap = null, onWikiLinkTap = null } = {}
+  { sources = null, allowHashtags = false, onTagTap = null, onWikiLinkTap = null, onTimestampTap = null } = {}
 ) {
   const str = String(text || '');
   if (!str) return ['\u00A0'];
 
   const tokenRe =
-    /(\$\$[^$]+\$\$|\$(?!\s)[^$\n]+?(?<!\s)\$|`[^`]+`|\*\*[^*]+\*\*|~~[^~]+~~|\*[^*\s][^*]*\*|\[\[[^[\]]+\]\]|\[[^\]]+\]\(https?:\/\/[^)\s]+\)|\[\d+\]|#[A-Za-z0-9_-]+)/g;
+    /(\$\$[^$]+\$\$|\$(?!\s)[^$\n]+?(?<!\s)\$|`[^`]+`|\*\*[^*]+\*\*|~~[^~]+~~|\*[^*\s][^*]*\*|\[\[[^[\]]+\]\]|\[[^\]]+\]\(https?:\/\/[^)\s]+\)|\[\d{1,2}:\d{2}(?::\d{2})?\]|\[\d+\]|#[A-Za-z0-9_-]+)/g;
 
   const parts = str.split(tokenRe);
   if (parts.length === 1) return [str];
@@ -116,6 +117,27 @@ export function renderInlineRich(
           {linkMatch[1]}
         </a>
       );
+    }
+
+    // Clickable [MM:SS] / [H:MM:SS] lecture/video timestamp
+    if (onTimestampTap && /^\[\d{1,2}:\d{2}(?::\d{2})?\]$/.test(part)) {
+      const sec = parseTimestampToSeconds(part);
+      if (sec !== null) {
+        return (
+          <button
+            key={key}
+            type="button"
+            className="timestamp-pill"
+            onClick={e => {
+              e.stopPropagation();
+              onTimestampTap(sec, part);
+            }}
+            title={`Jump video to ${part}`}
+          >
+            {part}
+          </button>
+        );
+      }
     }
 
     // Clickable web citation [1]

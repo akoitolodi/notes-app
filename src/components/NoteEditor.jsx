@@ -31,6 +31,7 @@ import {
   ArrowUpRight,
   Headphones,
   LayoutTemplate,
+  Video,
 } from 'lucide-react';
 import { scanNote } from '../api/scan';
 import { scanLine, explainSnippet } from '../api/scanLine';
@@ -74,6 +75,7 @@ import {
 import EditModeView from './editor/EditModeView';
 import AnnotateBar from './editor/AnnotateBar';
 import { getStylusOnlyPref, setStylusOnlyPref, renderStrokesToInkDataUrl, ocrWhiteboardToKatex } from '../lib/whiteboardOcr';
+import { formatTimestamp } from '../lib/lectureTimestamps';
 import MarkdownContent from './ui/MarkdownContent';
 import { useDialog } from './ui/DialogProvider';
 import { PDF_STYLES, detectPdfStyle, parseNoteBlocksForPrint } from '../lib/pdfThemes';
@@ -84,6 +86,7 @@ const AudioStudySheet = lazy(() => import('./AudioStudySheet'));
 const BaiDropSheet = lazy(() => import('./BaiDropSheet'));
 const FolderPickerSheet = lazy(() => import('./FolderPickerSheet'));
 const DocumentViewerModal = lazy(() => import('./DocumentViewerModal'));
+const VideoPlayerDock = lazy(() => import('./VideoPlayerDock'));
 
 function normalizeDrawings(d) {
   if (Array.isArray(d)) return { refWidth: 0, strokes: d };
@@ -152,6 +155,19 @@ export default function NoteEditor({
   const [chatMsgs, setChatMsgs] = useState(note?.chat || []);
   const [audioOpen, setAudioOpen] = useState(false);
   const [baiDropOpen, setBaiDropOpen] = useState(false);
+  const [videoOpen, setVideoOpen] = useState(false);
+  const [videoMeta, setVideoMeta] = useState(note?.videoMeta || null);
+  const [videoSeek, setVideoSeek] = useState(null);
+  const [typingSignal, setTypingSignal] = useState(0);
+  const [videoLayout, setVideoLayout] = useState(() => {
+    try {
+      const saved = localStorage.getItem('aicn:videoLayout');
+      if (saved === 'top' || saved === 'split') return saved;
+    } catch {
+      // ignore
+    }
+    return typeof window !== 'undefined' && window.innerWidth >= 768 ? 'split' : 'top';
+  });
   const [images, setImages] = useState(note?.images || []);
   const [files, setFiles] = useState(note?.files || []);
   const [viewingDoc, setViewingDoc] = useState(null);
@@ -284,6 +300,7 @@ export default function NoteEditor({
   const handleBodyChange = val => {
     setBody(val);
     setSaveState('dirty');
+    setTypingSignal(s => s + 1);
     scheduleHistory(title, val);
   };
 
@@ -1406,9 +1423,61 @@ export default function NoteEditor({
     </Suspense>
   ) : null;
 
-  // ---------- Edit Mode ----------
-  if (mode === 'edit') {
-    return (
+  const toggleVideoLayout = useCallback(() => {
+    setVideoLayout(prev => {
+      const next = prev === 'split' ? 'top' : 'split';
+      try {
+        localStorage.setItem('aicn:videoLayout', next);
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
+  const handleStampTimestamp = useCallback(
+    seconds => {
+      const tag = formatTimestamp(seconds);
+      appendTextToNote(`- [${tag}] `);
+      toast(`Stamped [${tag}]`, { type: 'info', duration: 1600 });
+    },
+    [appendTextToNote, toast]
+  );
+
+  const handleTimestampTap = useCallback(seconds => {
+    setVideoOpen(true);
+    setVideoSeek({ seconds, seq: Date.now() });
+  }, []);
+
+  const handleSaveVideoMeta = useCallback(
+    meta => {
+      setVideoMeta(meta);
+      if (note?.id) {
+        updateNote(note.id, { videoMeta: meta }).catch(() => {});
+      }
+    },
+    [note?.id]
+  );
+
+  // ---------- Edit / Read Mode Content ----------
+  const lines = body.split('\n');
+  const blockByLine = {};
+  blocks.forEach(b => {
+    const m = /^line-(\d+)$/.exec(b.id);
+    if (!m) return;
+    const n = parseInt(m[1], 10) - 1;
+    if (n >= 0 && n < lines.length && b.text === lines[n]) blockByLine[n] = b;
+  });
+
+  const lineHasExpl = i => {
+    const b = blockByLine[i];
+    return Boolean(b && !b._failed && (b.explanation || b.simpler || b.example));
+  };
+  const lineMistake = i => blockByLine[i]?.mistake || null;
+  const wordCount = body.trim() ? body.trim().split(/\s+/).length : 0;
+
+  const editorContent =
+    mode === 'edit' ? (
       <>
         <EditModeView
           title={title}
@@ -1449,77 +1518,68 @@ export default function NoteEditor({
           noteMode={activeNoteMode}
           currentNoteId={note.id}
           currentFolderId={folderId}
+          videoOpen={videoOpen}
+          onToggleVideo={() => setVideoOpen(v => !v)}
         />
         {viewerOverlay}
       </>
-    );
-  }
-
-  // ---------- Read Mode ----------
-  const lines = body.split('\n');
-  const blockByLine = {};
-  blocks.forEach(b => {
-    const m = /^line-(\d+)$/.exec(b.id);
-    if (!m) return;
-    const n = parseInt(m[1], 10) - 1;
-    if (n >= 0 && n < lines.length && b.text === lines[n]) blockByLine[n] = b;
-  });
-
-  const lineHasExpl = i => {
-    const b = blockByLine[i];
-    return Boolean(b && !b._failed && (b.explanation || b.simpler || b.example));
-  };
-  const lineMistake = i => blockByLine[i]?.mistake || null;
-  const wordCount = body.trim() ? body.trim().split(/\s+/).length : 0;
-
-  return (
-    <div className="screen screen-paper">
-      {/* Sleek decluttered Read header — fits cleanly on 360px phones */}
-      <header className="navbar">
-        <button
-          type="button"
-          className="navbar-btn navbar-back"
-          onClick={onBackToList}
-          aria-label="Back to notes list"
-        >
-          <ChevronLeft size={20} /> Notes
-        </button>
-
-        <div className="flex items-center gap-6">
+    ) : (
+      <div className="screen screen-paper">
+        {/* Sleek decluttered Read header — fits cleanly on 360px phones */}
+        <header className="navbar">
           <button
             type="button"
-            className={`navbar-btn${drawMode ? ' navbar-btn-active' : ''}`}
-            onClick={() => {
-              setDrawMode(m => {
-                if (!m) setPanelOpen(false);
-                return !m;
-              });
-            }}
-            aria-label="Annotate note"
-            title="Annotate / Draw"
+            className="navbar-btn navbar-back"
+            onClick={onBackToList}
+            aria-label="Back to notes list"
           >
-            <PenTool size={18} />
+            <ChevronLeft size={20} /> Notes
           </button>
-          <button
-            type="button"
-            className="navbar-btn"
-            onClick={() => setMode('edit')}
-            aria-label="Edit note"
-            title="Edit note"
-          >
-            <Pencil size={18} />
-          </button>
-          <button
-            type="button"
-            className="navbar-btn"
-            onClick={() => setMoreOpen(true)}
-            aria-label="More options"
-            title="More actions"
-          >
-            <MoreHorizontal size={20} />
-          </button>
-        </div>
-      </header>
+
+          <div className="flex items-center gap-6">
+            <button
+              type="button"
+              className={`navbar-btn${videoOpen ? ' navbar-btn-active' : ''}`}
+              onClick={() => setVideoOpen(v => !v)}
+              aria-label="Study Video Player"
+              title="Study Video Player"
+            >
+              <Video size={18} />
+            </button>
+            <button
+              type="button"
+              className={`navbar-btn${drawMode ? ' navbar-btn-active' : ''}`}
+              onClick={() => {
+                setDrawMode(m => {
+                  if (!m) setPanelOpen(false);
+                  return !m;
+                });
+              }}
+              aria-label="Annotate note"
+              title="Annotate / Draw"
+            >
+              <PenTool size={18} />
+            </button>
+            <button
+              type="button"
+              className="navbar-btn"
+              onClick={() => setMode('edit')}
+              aria-label="Edit note"
+              title="Edit note"
+            >
+              <Pencil size={18} />
+            </button>
+            <button
+              type="button"
+              className="navbar-btn"
+              onClick={() => setMoreOpen(true)}
+              aria-label="More options"
+              title="More actions"
+            >
+              <MoreHorizontal size={20} />
+            </button>
+          </div>
+        </header>
 
       {scanError && (
         <div className="inline-mistake" style={{ margin: '8px var(--gutter) 0' }}>
@@ -1549,6 +1609,16 @@ export default function NoteEditor({
               <span className="mode-badge mode-vault" title="100% Local · No AI can read or touch this note">
                 🔒 Zero-AI Vault
               </span>
+            )}
+            {!videoOpen && videoMeta && (videoMeta.url || videoMeta.localName) && (
+              <button
+                type="button"
+                className="meta-pill"
+                style={{ cursor: 'pointer' }}
+                onClick={() => setVideoOpen(true)}
+              >
+                ▶ Resume Video{videoMeta.resumeSec ? ` · ${formatTimestamp(videoMeta.resumeSec)}` : ''}
+              </button>
             )}
           </div>
 
@@ -1628,6 +1698,7 @@ export default function NoteEditor({
                     headers={seg.headers}
                     rows={seg.rows}
                     onWikiLinkTap={handleWikiLinkTap}
+                    onTimestampTap={handleTimestampTap}
                   />
                 );
               }
@@ -1646,6 +1717,7 @@ export default function NoteEditor({
                   dismissed={dismissed}
                   showHint={showHint}
                   onWikiLinkTap={handleWikiLinkTap}
+                  onTimestampTap={handleTimestampTap}
                 />
               );
             })}
@@ -2203,6 +2275,35 @@ export default function NoteEditor({
 
       {viewerOverlay}
       {printPortal}
+    </div>
+  );
+
+  return (
+    <div
+      className={`note-video-shell${videoOpen ? ' has-video' : ''}${
+        videoOpen && videoLayout === 'split' ? ' video-split' : ''
+      }`}
+    >
+      {videoOpen && (
+        <Suspense fallback={<div className="vp-loading">Loading video player…</div>}>
+          <VideoPlayerDock
+            key={note.id}
+            noteBody={body}
+            initialMeta={videoMeta}
+            seekRequest={videoSeek}
+            typingSignal={typingSignal}
+            layout={videoLayout}
+            onToggleLayout={toggleVideoLayout}
+            onStampTimestamp={handleStampTimestamp}
+            onAddImage={addImage}
+            onAppendText={appendTextToNote}
+            onSaveMeta={handleSaveVideoMeta}
+            zeroAi={isZeroAi}
+            onClose={() => setVideoOpen(false)}
+          />
+        </Suspense>
+      )}
+      <div className="note-video-pane">{editorContent}</div>
     </div>
   );
 }

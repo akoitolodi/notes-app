@@ -1,3 +1,18 @@
+## What's New in Notes by Bai v4.0.2
+
+### 1. In-App Study Video Player (No App Switching)
+- **VLC-Style Universal Source Router**: Stream offline local videos (`.mp4`, `.webm`, `.mov`, `.m4v`, `.mkv` via `ObjectURL` — zero IndexedDB bloat) or paste YouTube/playlists, Google Drive, Vimeo, Loom, Dailymotion, Streamable, OneDrive, or direct `.mp4`/`.m3u8` links (with a **Force Direct Stream** toggle).
+- **Study Video Queue / Playlist**: Pick multiple local files at once, paste multiple links in one go, or tap **Load video links from note** — with **Prev / Next** controls, a collapsible queue drawer, and automatic advance to the next video.
+- **Persistent Study Dock**: Stays mounted across Edit, Read, and Annotate modes with per-note link + resume timestamp saving, collapsible **44px mini-bar** on phones, and toggleable **Side-by-Side Split** on tablets (`>= 768px`).
+- **Tactile Study Timeline & Tools**: Custom themed scrubber with clickable `[MM:SS]` bookmark pins, **A-B Loop** for tricky sections, **±10s** double-tap skip, `0.75x–2x` speed, **1-Tap Stamp `[MM:SS]`**, **Inline Clickable `[MM:SS]` Pills** in Read Mode, **Frame Capture** (Snap Slide or **Frame → KaTeX OCR**, respecting Zero-AI Vault), and **Auto-Pause while typing**.
+
+### 2. Fingertip + 2-Finger Touch Scrolling in Annotate Mode
+- When Stylus Palm Rejection is ON, small fingertip touches (`< 28px`) can now 1-finger scroll the note smoothly while larger resting palms are ignored and 2-finger pan remains available.
+
+> **Update Note**: Install `Notes-by-Bai.apk` directly over your current version (do not uninstall).
+
+---
+
 ## What's New in Notes by Bai v4.0.1
 
 ### Fixes & Hardening (v4.0.1)

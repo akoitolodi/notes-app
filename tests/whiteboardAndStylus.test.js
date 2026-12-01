@@ -4,6 +4,7 @@ import {
   computeStrokesBounds,
   shouldAcceptPointerEvent,
   computeTwoFingerMidY,
+  isLikelyPalmTouch,
 } from '../src/lib/whiteboardOcr';
 
 describe('Whiteboard KaTeX OCR & Stylus Palm Rejection (Phase 3, Feature #9A + #9B)', () => {
@@ -51,5 +52,12 @@ describe('Whiteboard KaTeX OCR & Stylus Palm Rejection (Phase 3, Feature #9A + #
       [2, { clientX: 50, clientY: 180 }],
     ]);
     expect(computeTwoFingerMidY(map)).toBe(140);
+  });
+
+  it('distinguishes large resting palms from fingertip touches for safe 1-finger scroll', () => {
+    expect(isLikelyPalmTouch({ pointerType: 'touch', width: 40, height: 42 })).toBe(true);
+    expect(isLikelyPalmTouch({ pointerType: 'touch', width: 12, height: 14 })).toBe(false);
+    expect(isLikelyPalmTouch({ pointerType: 'pen', width: 40, height: 40 })).toBe(false);
+    expect(isLikelyPalmTouch({ pointerType: 'mouse', width: 40, height: 40 })).toBe(false);
   });
 });

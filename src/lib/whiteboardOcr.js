@@ -49,6 +49,17 @@ export function computeTwoFingerMidY(pointerMap) {
   return (p1.clientY + p2.clientY) / 2;
 }
 
+/**
+ * Heuristic to distinguish a resting palm from an intentional fingertip touch using PointerEvent contact size.
+ * Returns true for touch events whose width or height is >= 28px.
+ */
+export function isLikelyPalmTouch(e) {
+  if (String(e?.pointerType || '').toLowerCase() !== 'touch') return false;
+  const w = Number(e?.width) || 0;
+  const h = Number(e?.height) || 0;
+  return w >= 28 || h >= 28;
+}
+
 /** Normalize vision-model LaTeX delimiters and strip stray outer markdown code fences. */
 export function normalizeWhiteboardMathOutput(raw = '') {
   let s = String(raw || '').trim();

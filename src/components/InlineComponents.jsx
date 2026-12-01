@@ -102,14 +102,19 @@ export const CodeBlockCard = memo(function CodeBlockCard({ lang = '', code = '',
 });
 
 /** Clean responsive GFM table card for Read Mode. */
-export const MarkdownTableBlock = memo(function MarkdownTableBlock({ headers = [], rows = [], onWikiLinkTap = null }) {
+export const MarkdownTableBlock = memo(function MarkdownTableBlock({
+  headers = [],
+  rows = [],
+  onWikiLinkTap = null,
+  onTimestampTap = null,
+}) {
   return (
     <div className="md-table-wrap" style={{ margin: '10px 0' }}>
       <table className="md-table">
         <thead>
           <tr>
             {headers.map((h, hi) => (
-              <th key={hi}>{renderInlineRich(h, `rth-${hi}`, { allowHashtags: true, onWikiLinkTap })}</th>
+              <th key={hi}>{renderInlineRich(h, `rth-${hi}`, { allowHashtags: true, onWikiLinkTap, onTimestampTap })}</th>
             ))}
           </tr>
         </thead>
@@ -118,7 +123,7 @@ export const MarkdownTableBlock = memo(function MarkdownTableBlock({ headers = [
             <tr key={ri}>
               {headers.map((_, ci) => (
                 <td key={ci}>
-                  {renderInlineRich(r[ci] || '', `rtd-${ri}-${ci}`, { allowHashtags: true, onWikiLinkTap })}
+                  {renderInlineRich(r[ci] || '', `rtd-${ri}-${ci}`, { allowHashtags: true, onWikiLinkTap, onTimestampTap })}
                 </td>
               ))}
             </tr>
@@ -186,6 +191,7 @@ export const NoteLine = memo(function NoteLine({
   dismissed,
   showHint = false,
   onWikiLinkTap = null,
+  onTimestampTap = null,
 }) {
   const raw = lines[i] || '';
   const b = blockByLine[i];
@@ -218,7 +224,7 @@ export const NoteLine = memo(function NoteLine({
           <span
             style={checked ? { textDecoration: 'line-through', opacity: 0.55 } : null}
           >
-            {renderInlineRich(checkMatch[4] || '\u00A0', `chk-${i}`, { allowHashtags: true, onWikiLinkTap })}
+            {renderInlineRich(checkMatch[4] || '\u00A0', `chk-${i}`, { allowHashtags: true, onWikiLinkTap, onTimestampTap })}
           </span>
         </div>
         {hint && (
@@ -239,7 +245,7 @@ export const NoteLine = memo(function NoteLine({
     );
   }
 
-  const parsed = renderRichNoteLine(raw, `ln-${i}`, { onWikiLinkTap });
+  const parsed = renderRichNoteLine(raw, `ln-${i}`, { onWikiLinkTap, onTimestampTap });
   const indentStyle = parsed.indent ? { paddingLeft: 6 + parsed.indent * 16 } : undefined;
 
   return (

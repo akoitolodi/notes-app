@@ -36,6 +36,7 @@ import {
   PlusSquare,
   Zap,
   ZapOff,
+  Video,
 } from 'lucide-react';
 import ImageStrip, { pickImage, compressImage } from '../ImageManager';
 import FileAttachmentStrip from '../FileAttachmentStrip';
@@ -94,6 +95,8 @@ export default function EditModeView({
   noteMode = 'study',
   currentNoteId = null,
   currentFolderId = null,
+  videoOpen = false,
+  onToggleVideo = null,
 }) {
   const { toast } = useDialog();
   const modeMeta = getModeMeta(noteMode);
@@ -444,6 +447,17 @@ export default function EditModeView({
         </button>
 
         <div className="flex items-center gap-6">
+          {onToggleVideo && (
+            <button
+              type="button"
+              className={`navbar-btn${videoOpen ? ' navbar-btn-active' : ''}`}
+              onClick={onToggleVideo}
+              aria-label="Study Video Player"
+              title="Study Video Player"
+            >
+              <Video size={18} />
+            </button>
+          )}
           <button
             type="button"
             className="navbar-btn"
