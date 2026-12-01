@@ -102,6 +102,9 @@ import { exportBackup, importBackup, ensureDecoyVaultSeeded } from '../store/db'
 import {
   getSavedLanSyncUrl,
   getSavedLanSyncToken,
+  saveLanSyncUrl,
+  saveLanSyncToken,
+  parseLanPairingCode,
   importNoteBaiBundle,
   runLanWifiSync,
 } from '../lib/baiDrop';
@@ -149,6 +152,7 @@ import PinLockSheet from './PinLockSheet';
 import { useDialog } from './ui/DialogProvider';
 
 const QrScannerModal = lazy(() => import('./QrScannerModal'));
+const SyncConflictModal = lazy(() => import('./SyncConflictModal'));
 
 function HoldToUnlockButton({ onUnlock, durationMs = 1400 }) {
   const [pct, setPct] = useState(0);
@@ -346,6 +350,7 @@ export default function SettingsScreen({
   const [lanUrl, setLanUrl] = useState(() => getSavedLanSyncUrl() || 'http://192.168.1.5:3000');
   const [lanToken, setLanToken] = useState(() => getSavedLanSyncToken());
   const [lanSyncing, setLanSyncing] = useState(false);
+  const [syncConflicts, setSyncConflicts] = useState([]);
   const [notifCfg, setNotifCfg] = useState(() => getNotificationSettings());
   const [slowNetMode, setSlowNetMode] = useState(() => getSlowNetworkSetting());
 
@@ -1836,11 +1841,17 @@ export default function SettingsScreen({
             onClick={async () => {
               setLanSyncing(true);
               try {
-                const res = await runLanWifiSync(lanUrl, lanToken);
-                toast(
-                  `Wi-Fi synced! Pushed ${res.pushedNotes} notes, merged ${res.mergedNotes} notes & ${res.mergedPlanner} planner items.`,
-                  { type: 'success', duration: 4000 }
-                );
+                const res = await runLanWifiSync(lanUrl, lanToken, { detectConflicts: true });
+                if (res.conflicts?.length > 0) {
+                  setSyncConflicts(res.conflicts);
+                  toast(`${res.conflicts.length} note conflict(s) found — choose which version to keep.`, { type: 'info', duration: 4000 });
+                } else {
+                  const schedNote = res.mergedSchedule ? `, ${res.mergedSchedule} classes` : '';
+                  toast(
+                    `Wi-Fi synced! Pushed ${res.pushedNotes} notes, merged ${res.mergedNotes} notes, ${res.mergedPlanner} planner items${schedNote}.`,
+                    { type: 'success', duration: 4000 }
+                  );
+                }
                 onDataImported?.();
               } catch (err) {
                 toast(`Wi-Fi Sync failed: ${err.message}`, { type: 'error', duration: 4000 });
@@ -1850,6 +1861,15 @@ export default function SettingsScreen({
             }}
           >
             <Wifi size={14} /> {lanSyncing ? 'Syncing…' : 'Sync Wi-Fi'}
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            disabled={lanSyncing}
+            onClick={() => setQrScannerOpen(true)}
+            title="Scan the QR code printed by your PC server"
+          >
+            <QrCode size={14} /> Scan Pairing QR
           </button>
         </div>
       </div>
@@ -2278,6 +2298,20 @@ export default function SettingsScreen({
         />
       )}
 
+      {syncConflicts.length > 0 && (
+        <Suspense fallback={null}>
+          <SyncConflictModal
+            conflicts={syncConflicts}
+            onClose={() => setSyncConflicts([])}
+            onResolvedAll={count => {
+              setSyncConflicts([]);
+              toast(`Resolved ${count} sync conflict${count === 1 ? '' : 's'}!`, { type: 'success' });
+              onDataImported?.();
+            }}
+          />
+        </Suspense>
+      )}
+
       {qrScannerOpen && (
         <Suspense fallback={null}>
           <QrScannerModal
@@ -2287,6 +2321,31 @@ export default function SettingsScreen({
               setQrScannerOpen(false);
               try {
                 const rawTrim = String(rawCode || '').trim();
+                const lanPair = parseLanPairingCode(rawTrim);
+                if (lanPair) {
+                  setLanUrl(lanPair.url);
+                  setLanToken(lanPair.token);
+                  saveLanSyncUrl(lanPair.url);
+                  saveLanSyncToken(lanPair.token);
+                  setLanSyncing(true);
+                  try {
+                    const res = await runLanWifiSync(lanPair.url, lanPair.token, { detectConflicts: true });
+                    if (res.conflicts?.length > 0) {
+                      setSyncConflicts(res.conflicts);
+                      toast(`Paired! ${res.conflicts.length} note conflict(s) need your review.`, { type: 'info', duration: 4000 });
+                    } else {
+                      const schedNote = res.mergedSchedule ? `, ${res.mergedSchedule} classes` : '';
+                      toast(
+                        `Paired & synced! Pushed ${res.pushedNotes} notes, merged ${res.mergedNotes} notes, ${res.mergedPlanner} planner items${schedNote}.`,
+                        { type: 'success', duration: 4000 }
+                      );
+                    }
+                    onDataImported?.();
+                  } finally {
+                    setLanSyncing(false);
+                  }
+                  return;
+                }
                 const payloadText =
                   /^(?:BAIGIST:|https?:\/\/gist\.github\.com\/)/i.test(rawTrim)
                     ? await fetchBaiDropGist(rawTrim)

@@ -13,7 +13,7 @@ import {
   getDecoyConfig,
   unlockDecoyVaultSession,
 } from '../lib/vault';
-import { ensureDecoyVaultSeeded } from '../store/db';
+import { ensureDecoyVaultSeeded, migratePlaintextVaultNotes } from '../store/db';
 
 export default function PinLockSheet({
   mode = 'unlock', // 'unlock' | 'verify' | 'setup' | 'change'
@@ -78,6 +78,7 @@ export default function PinLockSheet({
           setPin('');
           return;
         }
+        migratePlaintextVaultNotes().catch(() => {});
         onSuccess?.();
       } else if (step === 'verify') {
         const ok = await verifyVaultPin(clean);

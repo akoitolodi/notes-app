@@ -13,6 +13,7 @@ function extractBaiPayload(rawValue = '') {
   if (!s) return '';
   if (
     s.startsWith('BAIDROP1:') ||
+    /^BAILAN1:/i.test(s) ||
     /^BAIGIST:/i.test(s) ||
     /^https?:\/\/gist\.github\.com\//i.test(s) ||
     (s.startsWith('{') && s.includes('"notes-by-bai"'))

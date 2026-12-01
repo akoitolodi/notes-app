@@ -42,6 +42,7 @@ import {
 } from 'lucide-react';
 import {
   db,
+  getNote,
   getHomeSummary,
   getActiveGecSchedule,
   localDateKey,
@@ -1220,7 +1221,7 @@ export default function FoldersScreen({
               type="button"
               className={`recent-note-card${rn.pinned ? ' is-pinned' : ''}`}
               onClick={async () => {
-                const full = await db.notes.get(rn.id);
+                const full = await getNote(rn.id);
                 if (!full) return;
                 const targetF = folders.find(f => f.id === full.folderId) || {
                   id: '__all__',

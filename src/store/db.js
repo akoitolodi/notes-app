@@ -11,7 +11,7 @@
  */
 import Dexie from 'dexie';
 import { isCardDue, isCardMastered, normalizeCardState } from '../lib/spacedRepetition.js';
-import { isVaultUnlocked, getVaultSessionMode } from '../lib/vault.js';
+import { isVaultUnlocked, getVaultSessionMode, hasVaultCryptoKey, isEncryptedVaultText, encryptVaultText, decryptVaultText } from '../lib/vault.js';
 export { diffLines, diffAndRemapBlocks } from '../../shared/lineDiff.js';
 
 export const db = new Dexie('ai-class-notes');
@@ -796,6 +796,51 @@ export async function deleteFolder(id, { permanent = false } = {}) {
   invalidateNoteIndexCache();
 }
 
+function isRealVaultFolder(folder) {
+  return Boolean(folder && !folder.isDecoyVault && (folder.locked || folder.isSystemVault || folder.mode === 'vault'));
+}
+
+async function decryptNoteForSession(note) {
+  if (!note || !isEncryptedVaultText(note.body) || !hasVaultCryptoKey()) return note;
+  const body = await decryptVaultText(note.body);
+  return body === note.body ? note : { ...note, body };
+}
+
+async function decryptNotesForSession(notes) {
+  if (!hasVaultCryptoKey() || !Array.isArray(notes) || notes.length === 0) return notes;
+  return Promise.all(notes.map(decryptNoteForSession));
+}
+
+async function encryptBodyIfRealVault(folderId, body) {
+  if (!hasVaultCryptoKey() || typeof body !== 'string' || !body || isEncryptedVaultText(body)) {
+    return body;
+  }
+  if (typeof folderId !== 'number') return body;
+  const folder = await db.folders.get(folderId);
+  if (!isRealVaultFolder(folder)) return body;
+  return encryptVaultText(body);
+}
+
+/** Encrypt any legacy plaintext notes inside real vault folders (safe & idempotent). */
+export async function migratePlaintextVaultNotes() {
+  if (!hasVaultCryptoKey()) return 0;
+  const folders = await db.folders.toArray();
+  const realVaultIds = new Set(folders.filter(isRealVaultFolder).map(f => f.id));
+  if (realVaultIds.size === 0) return 0;
+  const allNotes = await db.notes.toArray();
+  let migrated = 0;
+  for (const n of allNotes) {
+    if (!realVaultIds.has(n.folderId)) continue;
+    if (typeof n.body !== 'string' || !n.body || isEncryptedVaultText(n.body)) continue;
+    const encrypted = await encryptVaultText(n.body);
+    if (encrypted !== n.body) {
+      await db.notes.update(n.id, { body: encrypted });
+      migrated += 1;
+    }
+  }
+  return migrated;
+}
+
 /** Notes inside a folder, or smart virtual views ('__all__', '__pinned__', '__tag:<name>'). */
 export async function getNotesInFolder(folderId, sort = 'edited') {
   let notes;
@@ -814,7 +859,8 @@ export async function getNotesInFolder(folderId, sort = 'edited') {
   } else {
     notes = (await db.notes.where('folderId').equals(folderId).toArray()).filter(n => !n.trashed);
   }
-  return sortNotes(notes, sort);
+  const decrypted = await decryptNotesForSession(notes);
+  return sortNotes(decrypted, sort);
 }
 
 /** Search notes across title, body, AI explanations, and terms (sorted, trashed & locked excluded). */
@@ -828,6 +874,7 @@ export async function searchNotes(query, folderId = null, sort = 'edited') {
     const hiddenIds = await getHiddenLockedFolderIds();
     pool = (await db.notes.toArray()).filter(n => !hiddenIds.has(n.folderId));
   }
+  pool = await decryptNotesForSession(pool);
   const matches = pool.filter(n => {
     if (n.trashed) return false;
     if (folderId === '__pinned__' && !n.pinned) return false;
@@ -863,11 +910,12 @@ export async function createNote(folderId, title = '', body = '', subject = '') 
     const f = await db.folders.get(targetFolderId);
     if (f?.name) resolvedSubject = f.name;
   }
+  const storedBody = await encryptBodyIfRealVault(targetFolderId, body);
   const now = Date.now();
   const id = await db.notes.add({
     folderId: targetFolderId,
     title,
-    body,
+    body: storedBody,
     subject: resolvedSubject || 'General',
     blocks: [],
     flashcards: [],
@@ -881,17 +929,23 @@ export async function createNote(folderId, title = '', body = '', subject = '') 
     lastScanAt: null,
   });
   invalidateNoteIndexCache();
-  return db.notes.get(id);
+  return getNote(id);
 }
 
 export async function getNote(id) {
-  return db.notes.get(id);
+  return decryptNoteForSession(await db.notes.get(id));
 }
 
 export async function updateNote(id, patch) {
-  await db.notes.update(id, { ...patch, updatedAt: Date.now() });
+  const nextPatch = { ...patch, updatedAt: Date.now() };
+  if (typeof nextPatch.body === 'string' && nextPatch.body && hasVaultCryptoKey()) {
+    const existing = await db.notes.get(id);
+    const targetFid = typeof nextPatch.folderId === 'number' ? nextPatch.folderId : existing?.folderId;
+    nextPatch.body = await encryptBodyIfRealVault(targetFid, nextPatch.body);
+  }
+  await db.notes.update(id, nextPatch);
   invalidateNoteIndexCache();
-  return db.notes.get(id);
+  return getNote(id);
 }
 
 export async function togglePin(id) {
@@ -1164,7 +1218,8 @@ async function getVisibleTrashedNotes() {
 
 export async function getTrash() {
   const items = await getVisibleTrashedNotes();
-  return items.sort((a, b) => (b.trashedAt || 0) - (a.trashedAt || 0));
+  const decrypted = await decryptNotesForSession(items);
+  return decrypted.sort((a, b) => (b.trashedAt || 0) - (a.trashedAt || 0));
 }
 
 export async function getTrashCount() {

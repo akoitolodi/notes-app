@@ -9,7 +9,7 @@ import { Capacitor } from '@capacitor/core';
 import { FileText } from 'lucide-react';
 import FoldersScreen from './components/FoldersScreen';
 import AppNavShell from './components/AppNavShell';
-import { db, ensureSeeded, purgeOldTrash, noteHasContent, getHomeSummary } from './store/db';
+import { db, getNote, ensureSeeded, purgeOldTrash, noteHasContent, getHomeSummary } from './store/db';
 import { lockVault, subscribeVault } from './lib/vault';
 import { subscribeAiJobs, subscribeAiJobDone } from './lib/aiTaskRunner';
 import { checkForAppUpdateAuto, dismissUpdateVersion, isUpdateDismissed } from './lib/appUpdater';
@@ -435,7 +435,7 @@ export default function App() {
 
   const cleanupEmptyNoteIfNeeded = useCallback(async currentNote => {
     if (!currentNote?.id) return;
-    const fresh = await db.notes.get(currentNote.id);
+    const fresh = await getNote(currentNote.id);
     // Only remove genuinely empty abandoned notes (never delete notes with photos or drawings!)
     if (fresh && !noteHasContent(fresh)) {
       await db.notes.delete(currentNote.id);
@@ -464,7 +464,7 @@ export default function App() {
 
   const handleBackFromStudy = useCallback(async () => {
     if (note) {
-      const fresh = await db.notes.get(note.id);
+      const fresh = await getNote(note.id);
       if (fresh) {
         setNote(fresh);
         setScreen('editor');
@@ -784,7 +784,7 @@ export default function App() {
             onRegisterBack={registerOverlayBack}
             onOpenExamPaper={srcNote => handleOpenExamPaper({ sourceNote: srcNote })}
             onOpenStudy={async () => {
-              const fresh = await db.notes.get(note.id);
+              const fresh = await getNote(note.id);
               if (fresh) {
                 setNote(fresh);
                 setScreen('study');

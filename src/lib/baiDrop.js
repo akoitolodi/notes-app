@@ -11,10 +11,28 @@ import { Capacitor } from '@capacitor/core';
 import { Filesystem, Directory, Encoding } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
 import { db, createFolder, createNote } from '../store/db';
+import { computeLineDiff, hasContentConflict } from './syncConflict';
 
 export const BAIDROP_VERSION = 1;
 export const LAN_URL_KEY = 'aicn:lanSyncUrl';
 export const LAN_TOKEN_KEY = 'aicn:lanSyncToken';
+export const LAN_LAST_SYNC_KEY = 'aicn:lanLastSyncAt';
+
+export function getLastLanSyncAt() {
+  try {
+    return Number(localStorage.getItem(LAN_LAST_SYNC_KEY) || 0) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function saveLastLanSyncAt(ts) {
+  try {
+    localStorage.setItem(LAN_LAST_SYNC_KEY, String(Number(ts) || Date.now()));
+  } catch {
+    // ignore
+  }
+}
 
 export function getSavedLanSyncToken() {
   try {
@@ -30,6 +48,33 @@ export function saveLanSyncToken(token) {
   } catch {
     // ignore
   }
+}
+
+/** Build a BAILAN1:<url>|<token> QR payload for 1-tap Wi-Fi sync pairing. */
+export function encodeLanPairingCode(url, token = '') {
+  const cleanUrl = String(url || '').trim().replace(/\/+$/, '');
+  if (!/^https?:\/\//i.test(cleanUrl)) {
+    throw new Error('LAN pairing URL must start with http:// or https://');
+  }
+  return `BAILAN1:${cleanUrl}|${String(token || '').trim()}`;
+}
+
+/** Parse a scanned BAILAN1:<url>|<token> QR payload, or return null if not a LAN pairing QR. */
+export function parseLanPairingCode(raw) {
+  const s = String(raw || '').trim();
+  if (!/^BAILAN1:/i.test(s)) return null;
+  const body = s.slice('BAILAN1:'.length);
+  const sep = body.indexOf('|');
+  const rawUrl = (sep === -1 ? body : body.slice(0, sep)).trim().replace(/\/+$/, '');
+  const token = (sep === -1 ? '' : body.slice(sep + 1)).trim();
+  if (!/^https?:\/\//i.test(rawUrl)) return null;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+  } catch {
+    return null;
+  }
+  return { url: rawUrl, token };
 }
 
 /** Locked / vault / system / decoy folders must never take part in LAN-sync merging. */
@@ -232,7 +277,7 @@ export function filterSafeSyncPayload({ folders = [], notes = [], plannerItems =
  * 1-Tap Local Wi-Fi PC <-> Phone Sync via same-Wi-Fi `node server.js` (`/api/lan-sync`).
  * Strictly skips locked folders and `Passwords & Keys`!
  */
-export async function runLanWifiSync(serverUrl, pairingCode) {
+export async function runLanWifiSync(serverUrl, pairingCode, { detectConflicts = false } = {}) {
   const base = String(serverUrl || '').trim().replace(/\/+$/, '');
   if (!base || !/^https?:\/\//i.test(base)) {
     throw new Error('Enter your PC local server URL (e.g. http://192.168.1.5:3000)');
@@ -298,6 +343,9 @@ export async function runLanWifiSync(serverUrl, pairingCode) {
   );
   const fallbackFolder = publicFoldersNow.find(f => f.name === 'General') || publicFoldersNow[0];
 
+  const lastSyncedAt = getLastLanSyncAt();
+  const folderNameById = new Map(publicFoldersNow.map(f => [f.id, f.name]));
+  const conflicts = [];
   let mergedNotes = 0;
   for (const rn of remoteNotes) {
     if (rn.mode === 'vault' || rn.trashed) continue;
@@ -319,6 +367,13 @@ export async function runLanWifiSync(serverUrl, pairingCode) {
         trashed: false,
       });
       mergedNotes += 1;
+    } else if (detectConflicts && hasContentConflict(existing, rn, lastSyncedAt)) {
+      conflicts.push({
+        localNote: existing,
+        remoteNote: rn,
+        folderName: folderNameById.get(localFid) || 'General',
+        diff: computeLineDiff(existing.body, rn.body),
+      });
     } else if ((rn.updatedAt || 0) > (existing.updatedAt || 0)) {
       await db.notes.update(existing.id, {
         // `??`-style check: an intentionally cleared note ("") must sync, only a missing body falls back.
@@ -360,11 +415,15 @@ export async function runLanWifiSync(serverUrl, pairingCode) {
     mergedSchedule += 1;
   }
 
+  const syncedAt = data?.updatedAt || Date.now();
+  if (conflicts.length === 0) saveLastLanSyncAt(syncedAt);
+
   return {
     pushedNotes: safePayload.notes.length,
     mergedNotes,
     mergedPlanner,
     mergedSchedule,
-    syncedAt: data?.updatedAt || Date.now(),
+    conflicts,
+    syncedAt,
   };
 }

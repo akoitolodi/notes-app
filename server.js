@@ -15,7 +15,7 @@ import { dirname, join } from 'node:path';
 import { scanNote, chat, chatStream, validateChatMessages, getAiConfigStatus } from './lib/ai.js';
 import { scanLine } from './lib/scanLine.js';
 import { examSummary } from './lib/examSummary.js';
-import { resolveLanSyncToken, tokenMatches, sweepRateMap } from './lib/lanAuth.js';
+import { resolveLanSyncToken, tokenMatches, sweepRateMap, detectLanIpv4, encodeLanPairingCode, renderTerminalQr } from './lib/lanAuth.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -406,9 +406,17 @@ const server = app.listen(port, host, () => {
   console.log(`[server] listening on http://${host}:${port}`);
   console.log(`[server] AI proxy -> ${process.env.FREELLMAPI_BASE_URL || 'http://127.0.0.1:3001/v1'}`);
   if (lanAuth.token) {
+    const lanIp = detectLanIpv4();
+    const lanUrl = lanIp ? `http://${lanIp}:${port}` : `http://${host}:${port}`;
     console.log(
       `[server] LAN sync pairing code: ${lanAuth.token}${lanAuth.generated ? ' (new each start; set LAN_SYNC_TOKEN to keep one)' : ''}`
     );
+    if (lanIp) {
+      const payload = encodeLanPairingCode(lanUrl, lanAuth.token);
+      const qrArt = renderTerminalQr(payload);
+      console.log(`[server] Scan this QR in Notes by Bai -> Settings -> BaiDrop Wi-Fi Sync (${lanUrl}):`);
+      if (qrArt) console.log(qrArt);
+    }
   }
 });
 // Allow long-running AI requests (up to ~8 min for big notes)

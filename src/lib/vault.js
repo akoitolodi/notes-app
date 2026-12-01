@@ -8,9 +8,11 @@
 
 export const VAULT_PIN_KEY = 'aicn:vaultPin';
 export const VAULT_DECOY_KEY = 'aicn:vaultDecoy';
+export const VAULT_ENC_PREFIX = 'VAULTENC1:';
 
 // In-memory unlock state ('locked' | 'real' | 'decoy'), cleared automatically on reload/background
 let sessionMode = 'locked';
+let sessionDek = null; // In-memory AES-256-GCM CryptoKey, wiped immediately on lockVault()
 const listeners = new Set();
 
 function notifyVaultListeners() {
@@ -46,6 +48,7 @@ export function isDecoyVaultUnlocked() {
 }
 
 export function lockVault() {
+  sessionDek = null;
   if (sessionMode === 'locked') return;
   sessionMode = 'locked';
   notifyVaultListeners();
@@ -58,6 +61,7 @@ export function unlockVaultSession() {
 }
 
 export function unlockDecoyVaultSession() {
+  sessionDek = null;
   if (sessionMode === 'decoy') return;
   sessionMode = 'decoy';
   notifyVaultListeners();
@@ -148,6 +152,131 @@ function generateSalt() {
   return `${Date.now().toString(16)}-${Math.random().toString(16).slice(2)}`;
 }
 
+// ---------- AES-256-GCM Vault At-Rest Encryption (Web Crypto) ----------
+
+export function isVaultCryptoSupported() {
+  return Boolean(
+    typeof globalThis !== 'undefined' &&
+      globalThis.crypto &&
+      globalThis.crypto.subtle &&
+      typeof globalThis.crypto.getRandomValues === 'function'
+  );
+}
+
+export function hasVaultCryptoKey() {
+  return Boolean(sessionDek);
+}
+
+export function isEncryptedVaultText(val) {
+  return typeof val === 'string' && val.startsWith(VAULT_ENC_PREFIX);
+}
+
+function bytesToBase64(bytes) {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin);
+}
+
+function base64ToBytes(b64) {
+  const bin = atob(String(b64 || ''));
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+async function derivePinKek(pin, salt) {
+  const enc = new TextEncoder();
+  const baseKey = await globalThis.crypto.subtle.importKey(
+    'raw',
+    enc.encode(String(pin)),
+    { name: 'PBKDF2' },
+    false,
+    ['deriveKey']
+  );
+  return globalThis.crypto.subtle.deriveKey(
+    {
+      name: 'PBKDF2',
+      salt: enc.encode(`notes-by-bai-dek:${salt}`),
+      iterations: 100000,
+      hash: 'SHA-256',
+    },
+    baseKey,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt']
+  );
+}
+
+async function generateVaultDek() {
+  return globalThis.crypto.subtle.generateKey(
+    { name: 'AES-GCM', length: 256 },
+    true,
+    ['encrypt', 'decrypt']
+  );
+}
+
+async function wrapDekWithPin(dek, pin, salt) {
+  const kek = await derivePinKek(pin, salt);
+  const rawDek = new Uint8Array(await globalThis.crypto.subtle.exportKey('raw', dek));
+  const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
+  const ct = new Uint8Array(
+    await globalThis.crypto.subtle.encrypt({ name: 'AES-GCM', iv }, kek, rawDek)
+  );
+  return { iv: bytesToBase64(iv), ct: bytesToBase64(ct) };
+}
+
+async function unwrapDekWithPin(wrapped, pin, salt) {
+  if (!wrapped?.iv || !wrapped?.ct) return null;
+  const kek = await derivePinKek(pin, salt);
+  const rawDek = await globalThis.crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv: base64ToBytes(wrapped.iv) },
+    kek,
+    base64ToBytes(wrapped.ct)
+  );
+  return globalThis.crypto.subtle.importKey(
+    'raw',
+    rawDek,
+    { name: 'AES-GCM', length: 256 },
+    true,
+    ['encrypt', 'decrypt']
+  );
+}
+
+/** Encrypt plaintext string with the unlocked session AES-256-GCM key. */
+export async function encryptVaultText(plaintext) {
+  const text = String(plaintext ?? '');
+  if (!text || isEncryptedVaultText(text) || !sessionDek || !isVaultCryptoSupported()) {
+    return text;
+  }
+  const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
+  const ct = new Uint8Array(
+    await globalThis.crypto.subtle.encrypt(
+      { name: 'AES-GCM', iv },
+      sessionDek,
+      new TextEncoder().encode(text)
+    )
+  );
+  return `${VAULT_ENC_PREFIX}${bytesToBase64(iv)}:${bytesToBase64(ct)}`;
+}
+
+/** Decrypt a VAULTENC1: ciphertext string when the real vault is unlocked; returns plaintext as-is. */
+export async function decryptVaultText(value) {
+  if (!isEncryptedVaultText(value) || !sessionDek || !isVaultCryptoSupported()) {
+    return value;
+  }
+  try {
+    const rest = value.slice(VAULT_ENC_PREFIX.length);
+    const sep = rest.indexOf(':');
+    if (sep === -1) return value;
+    const iv = base64ToBytes(rest.slice(0, sep));
+    const ct = base64ToBytes(rest.slice(sep + 1));
+    const pt = await globalThis.crypto.subtle.decrypt({ name: 'AES-GCM', iv }, sessionDek, ct);
+    return new TextDecoder().decode(pt);
+  } catch {
+    return value;
+  }
+}
+
 // ---------- PIN Storage Helpers ----------
 
 export function getVaultConfig() {
@@ -184,9 +313,17 @@ export async function setupVaultPin(pin, hint = '') {
   }
   const salt = generateSalt();
   const hash = await sha256Hex(`notes-by-bai:${salt}:${clean}`);
+  let wrappedDek = null;
+  if (isVaultCryptoSupported()) {
+    // Reuse existing in-memory DEK on PIN change so already-encrypted notes stay readable!
+    const dek = sessionDek || (await generateVaultDek());
+    wrappedDek = await wrapDekWithPin(dek, clean, salt);
+    sessionDek = dek;
+  }
   const payload = {
     salt,
     hash,
+    ...(wrappedDek ? { wrappedDek } : {}),
     hint: String(hint || '').trim().slice(0, 80),
     updatedAt: Date.now(),
   };
@@ -197,7 +334,7 @@ export async function setupVaultPin(pin, hint = '') {
   return payload;
 }
 
-/** Verify a PIN candidate against the saved salted hash. */
+/** Verify a PIN candidate against the saved salted hash and unwrap the session AES-256-GCM key. */
 export async function verifyVaultPin(pin) {
   const cfg = getVaultConfig();
   if (!cfg) return false;
@@ -205,7 +342,26 @@ export async function verifyVaultPin(pin) {
   if (!clean) return false;
   const candidate = await sha256Hex(`notes-by-bai:${cfg.salt}:${clean}`);
   const ok = candidate === cfg.hash;
-  if (ok) unlockVaultSession();
+  if (ok) {
+    if (isVaultCryptoSupported()) {
+      try {
+        if (cfg.wrappedDek) {
+          sessionDek = await unwrapDekWithPin(cfg.wrappedDek, clean, cfg.salt);
+        } else {
+          // Seamless upgrade for legacy PIN configs created before AES-GCM encryption
+          const dek = await generateVaultDek();
+          const wrappedDek = await wrapDekWithPin(dek, clean, cfg.salt);
+          sessionDek = dek;
+          if (typeof localStorage !== 'undefined') {
+            localStorage.setItem(VAULT_PIN_KEY, JSON.stringify({ ...cfg, wrappedDek }));
+          }
+        }
+      } catch {
+        sessionDek = null;
+      }
+    }
+    unlockVaultSession();
+  }
   return ok;
 }
 
