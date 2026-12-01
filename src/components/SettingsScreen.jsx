@@ -101,6 +101,7 @@ import { getRawApiBaseOverride, setApiBase } from '../config';
 import { exportBackup, importBackup, ensureDecoyVaultSeeded } from '../store/db';
 import {
   getSavedLanSyncUrl,
+  getSavedLanSyncToken,
   importNoteBaiBundle,
   runLanWifiSync,
 } from '../lib/baiDrop';
@@ -343,6 +344,7 @@ export default function SettingsScreen({
   const [backupBusy, setBackupBusy] = useState(false);
   const [baiCode, setBaiCode] = useState('');
   const [lanUrl, setLanUrl] = useState(() => getSavedLanSyncUrl() || 'http://192.168.1.5:3000');
+  const [lanToken, setLanToken] = useState(() => getSavedLanSyncToken());
   const [lanSyncing, setLanSyncing] = useState(false);
   const [notifCfg, setNotifCfg] = useState(() => getNotificationSettings());
   const [slowNetMode, setSlowNetMode] = useState(() => getSlowNetworkSetting());
@@ -1804,7 +1806,8 @@ export default function SettingsScreen({
           <Wifi size={14} /> 1-Tap Local Wi-Fi Sync (PC ↔ Phone)
         </div>
         <div className="settings-tip">
-          Run <code>node server.js</code> on your PC on the same Wi-Fi, enter its LAN address below, and tap Sync.
+          Run <code>HOST=0.0.0.0 node server.js</code> on your PC on the same Wi-Fi, enter its LAN address and the
+          pairing code it prints below, and tap Sync.
           Hidden Vault &amp; <strong>Passwords &amp; Keys</strong> are strictly excluded and never leave your device.
         </div>
         <div className="flex gap-8 mt-8">
@@ -1816,6 +1819,16 @@ export default function SettingsScreen({
             onChange={e => setLanUrl(e.target.value)}
             spellCheck="false"
           />
+          <input
+            className="ai-input"
+            style={{ marginTop: 0, width: 110 }}
+            placeholder="Pairing code"
+            value={lanToken}
+            onChange={e => setLanToken(e.target.value)}
+            spellCheck="false"
+            autoCapitalize="characters"
+            aria-label="Pairing code shown by the PC server"
+          />
           <button
             type="button"
             className="btn btn-primary btn-sm"
@@ -1823,7 +1836,7 @@ export default function SettingsScreen({
             onClick={async () => {
               setLanSyncing(true);
               try {
-                const res = await runLanWifiSync(lanUrl);
+                const res = await runLanWifiSync(lanUrl, lanToken);
                 toast(
                   `Wi-Fi synced! Pushed ${res.pushedNotes} notes, merged ${res.mergedNotes} notes & ${res.mergedPlanner} planner items.`,
                   { type: 'success', duration: 4000 }

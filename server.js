@@ -15,6 +15,7 @@ import { dirname, join } from 'node:path';
 import { scanNote, chat, chatStream, validateChatMessages, getAiConfigStatus } from './lib/ai.js';
 import { scanLine } from './lib/scanLine.js';
 import { examSummary } from './lib/examSummary.js';
+import { resolveLanSyncToken, tokenMatches, sweepRateMap } from './lib/lanAuth.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -67,9 +68,13 @@ app.use(express.json({ limit: '10mb' }));
 
 // Light in-memory rate limiter (120 API requests / min per IP)
 const rateMap = new Map();
+const RATE_MAP_MAX_ENTRIES = 5000;
+// Drop expired IP entries once a minute so the map cannot grow forever.
+setInterval(() => sweepRateMap(rateMap, Date.now(), RATE_MAP_MAX_ENTRIES), 60000).unref();
 function rateLimit(req, res, next) {
   const ip = req.ip || 'local';
   const now = Date.now();
+  if (rateMap.size > RATE_MAP_MAX_ENTRIES) sweepRateMap(rateMap, now, RATE_MAP_MAX_ENTRIES);
   const entry = rateMap.get(ip) || { count: 0, resetAt: now + 60000 };
   if (now > entry.resetAt) {
     entry.count = 0;
@@ -332,11 +337,20 @@ function readLanBundle() {
   return { updatedAt: 0, folders: [], notes: [], plannerItems: [], classSchedule: [] };
 }
 
-app.get('/api/lan-sync', (_req, res) => {
+// LAN sync is only open without a code when the server is reachable from this machine alone.
+// Bound to a network interface (HOST=0.0.0.0) it requires a pairing code: LAN_SYNC_TOKEN, or a
+// random one printed at startup. The app sends it as the X-BaiDrop-Token header.
+const lanAuth = resolveLanSyncToken(process.env, process.env.HOST || '127.0.0.1');
+function requireLanToken(req, res, next) {
+  if (tokenMatches(req.get('x-baidrop-token'), lanAuth.token)) return next();
+  return res.status(401).json({ error: 'Pairing code required. Enter the code printed by the PC server.' });
+}
+
+app.get('/api/lan-sync', requireLanToken, (_req, res) => {
   return res.json(readLanBundle());
 });
 
-app.post('/api/lan-sync', (req, res) => {
+app.post('/api/lan-sync', requireLanToken, (req, res) => {
   try {
     const incoming = req.body || {};
     const existing = readLanBundle();
@@ -391,6 +405,11 @@ const host = process.env.HOST || '127.0.0.1';
 const server = app.listen(port, host, () => {
   console.log(`[server] listening on http://${host}:${port}`);
   console.log(`[server] AI proxy -> ${process.env.FREELLMAPI_BASE_URL || 'http://127.0.0.1:3001/v1'}`);
+  if (lanAuth.token) {
+    console.log(
+      `[server] LAN sync pairing code: ${lanAuth.token}${lanAuth.generated ? ' (new each start; set LAN_SYNC_TOKEN to keep one)' : ''}`
+    );
+  }
 });
 // Allow long-running AI requests (up to ~8 min for big notes)
 server.requestTimeout = 540000;

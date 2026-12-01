@@ -35,7 +35,12 @@ export default function TrashScreen({ onBack, onChanged }) {
   }, [refresh]);
 
   const handleRestore = async item => {
-    await restoreNote(item.id);
+    try {
+      await restoreNote(item.id);
+    } catch (err) {
+      toast(err?.message || 'Could not restore this note', { type: 'error' });
+      return;
+    }
     setPreview(null);
     toast(`Restored "${item.title || 'New Note'}"`);
     refresh();
@@ -107,7 +112,9 @@ export default function TrashScreen({ onBack, onChanged }) {
         ) : (
           items.map(item => {
             const left = daysRemaining(item.trashedAt);
-            const origin = folderMap[item.folderId] || 'General (reassigned on restore)';
+            const origin =
+              folderMap[item.folderId] ||
+              (item.vaultOrigin ? 'Private folder (returns to its vault)' : 'General (reassigned on restore)');
             return (
               <div
                 key={item.id}

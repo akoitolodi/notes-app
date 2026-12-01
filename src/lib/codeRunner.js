@@ -19,11 +19,153 @@ import { getAdaptiveTimeouts } from './netResilience';
  */
 export function guardJavaScriptLoops(src, maxIterations = 200000) {
   const counterDecl = `let __baiLoopOps = 0; const __baiTick = () => { if (++__baiLoopOps > ${maxIterations}) throw new Error('Infinite loop stopped (exceeded ${maxIterations.toLocaleString()} iterations)'); };\n`;
-  const guarded = String(src || '')
-    .replace(/\b(while\s*\([^)]*\)\s*\{)/g, '$1 __baiTick();')
-    .replace(/\b(for\s*\([^)]*\)\s*\{)/g, '$1 __baiTick();')
-    .replace(/\b(do\s*\{)/g, '$1 __baiTick();');
-  return counterDecl + guarded;
+  return counterDecl + injectLoopTicks(String(src || ''));
+}
+
+/** Index just past the closing quote of a string/template literal that starts at `start`. */
+function skipQuoted(code, start) {
+  const quote = code[start];
+  let i = start + 1;
+  while (i < code.length) {
+    const c = code[i];
+    if (c === '\\') {
+      i += 2;
+      continue;
+    }
+    if (c === quote) return i + 1;
+    // '...' and "..." cannot span lines. An unclosed quote (e.g. the ' in the regex /'/) is just a
+    // stray character, not a string, so the code after it must still be scanned for loops.
+    if (c === '\n' && quote !== '`') return start + 1;
+    i += 1;
+  }
+  return quote === '`' ? code.length : start + 1;
+}
+
+/** Index just past a // or /* comment that starts at `start`, or `start` if there is none. */
+function skipComment(code, start) {
+  if (code[start] !== '/') return start;
+  if (code[start + 1] === '/') {
+    const nl = code.indexOf('\n', start);
+    return nl === -1 ? code.length : nl;
+  }
+  if (code[start + 1] === '*') {
+    const end = code.indexOf('*/', start + 2);
+    return end === -1 ? code.length : end + 2;
+  }
+  return start;
+}
+
+/** Index of the ')' matching the '(' at `open`, or -1. Understands nested parens, strings and comments. */
+function findMatchingParen(code, open) {
+  let depth = 0;
+  let i = open;
+  while (i < code.length) {
+    const c = code[i];
+    if (c === '"' || c === "'" || c === '`') {
+      i = skipQuoted(code, i);
+      continue;
+    }
+    if (c === '/') {
+      const next = skipComment(code, i);
+      if (next !== i) {
+        i = next;
+        continue;
+      }
+    }
+    if (c === '(') depth += 1;
+    else if (c === ')') {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+    i += 1;
+  }
+  return -1;
+}
+
+function skipSpaces(code, i) {
+  while (i < code.length && /\s/.test(code[i])) i += 1;
+  return i;
+}
+
+/**
+ * Add a loop-iteration tick to for/while/do loops. Unlike a flat regex this balances nested
+ * parentheses, so `for (let i = 0; i < Math.min(a, b); i++) {` and `while (a.length && check(i)) {`
+ * are guarded too. Strings and comments are copied through untouched.
+ */
+function injectLoopTicks(code) {
+  let out = '';
+  let i = 0;
+  while (i < code.length) {
+    const c = code[i];
+
+    if (c === '"' || c === "'" || c === '`') {
+      const end = skipQuoted(code, i);
+      out += code.slice(i, end);
+      i = end;
+      continue;
+    }
+    if (c === '/') {
+      const end = skipComment(code, i);
+      if (end !== i) {
+        out += code.slice(i, end);
+        i = end;
+        continue;
+      }
+    }
+
+    if (/[A-Za-z_$]/.test(c)) {
+      let j = i + 1;
+      while (j < code.length && /[\w$]/.test(code[j])) j += 1;
+      const word = code.slice(i, j);
+      const isLoopWord = word === 'while' || word === 'for' || word === 'do';
+      let isKeywordPosition = true;
+      if (isLoopWord) {
+        // skip property names such as obj.for / obj.while
+        let k = i - 1;
+        while (k >= 0 && /\s/.test(code[k])) k -= 1;
+        isKeywordPosition = code[k] !== '.';
+      }
+
+      if (isKeywordPosition && (word === 'while' || word === 'for')) {
+        let p = skipSpaces(code, j);
+        if (word === 'for' && code.startsWith('await', p) && !/[\w$]/.test(code[p + 5] || '')) {
+          p = skipSpaces(code, p + 5);
+        }
+        if (code[p] === '(') {
+          const close = findMatchingParen(code, p);
+          if (close !== -1) {
+            const afterParen = skipSpaces(code, close + 1);
+            if (code[afterParen] === '{') {
+              out += `${code.slice(i, afterParen + 1)} __baiTick();`;
+              i = afterParen + 1;
+              continue;
+            }
+            // Brace-less `while (cond) statement;` -> tick inside the condition instead.
+            if (word === 'while' && code[afterParen] !== ';') {
+              out += `${code.slice(i, p + 1)}__baiTick(), (${code.slice(p + 1, close)}))`;
+              i = close + 1;
+              continue;
+            }
+          }
+        }
+      } else if (isKeywordPosition && word === 'do') {
+        const p = skipSpaces(code, j);
+        if (code[p] === '{') {
+          out += `${code.slice(i, p + 1)} __baiTick();`;
+          i = p + 1;
+          continue;
+        }
+      }
+
+      out += word;
+      i = j;
+      continue;
+    }
+
+    out += c;
+    i += 1;
+  }
+  return out;
 }
 
 /** Run JavaScript safely inside a captured-console Function scope (instant & offline). */

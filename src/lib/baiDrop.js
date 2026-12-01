@@ -14,6 +14,28 @@ import { db, createFolder, createNote } from '../store/db';
 
 export const BAIDROP_VERSION = 1;
 export const LAN_URL_KEY = 'aicn:lanSyncUrl';
+export const LAN_TOKEN_KEY = 'aicn:lanSyncToken';
+
+export function getSavedLanSyncToken() {
+  try {
+    return (localStorage.getItem(LAN_TOKEN_KEY) || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+export function saveLanSyncToken(token) {
+  try {
+    localStorage.setItem(LAN_TOKEN_KEY, String(token || '').trim());
+  } catch {
+    // ignore
+  }
+}
+
+/** Locked / vault / system / decoy folders must never take part in LAN-sync merging. */
+function isPrivateFolder(f) {
+  return Boolean(f && (f.locked || f.isSystemVault || f.isDecoyVault || f.mode === 'vault'));
+}
 
 export function getSavedLanSyncUrl() {
   try {
@@ -210,12 +232,14 @@ export function filterSafeSyncPayload({ folders = [], notes = [], plannerItems =
  * 1-Tap Local Wi-Fi PC <-> Phone Sync via same-Wi-Fi `node server.js` (`/api/lan-sync`).
  * Strictly skips locked folders and `Passwords & Keys`!
  */
-export async function runLanWifiSync(serverUrl) {
+export async function runLanWifiSync(serverUrl, pairingCode) {
   const base = String(serverUrl || '').trim().replace(/\/+$/, '');
   if (!base || !/^https?:\/\//i.test(base)) {
     throw new Error('Enter your PC local server URL (e.g. http://192.168.1.5:3000)');
   }
   saveLanSyncUrl(base);
+  const token = String(pairingCode ?? getSavedLanSyncToken() ?? '').trim();
+  saveLanSyncToken(token);
 
   const [folders, notes, plannerItems, classSchedule] = await Promise.all([
     db.folders.toArray(),
@@ -228,7 +252,10 @@ export async function runLanWifiSync(serverUrl) {
 
   const res = await fetch(`${base}/api/lan-sync`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { 'X-BaiDrop-Token': token } : {}),
+    },
     body: JSON.stringify(safePayload),
   });
   const data = await res.json().catch(() => null);
@@ -240,9 +267,14 @@ export async function runLanWifiSync(serverUrl) {
   const remoteFolders = Array.isArray(data?.folders) ? data.folders : [];
   const remoteNotes = Array.isArray(data?.notes) ? data.notes : [];
   const remotePlanner = Array.isArray(data?.plannerItems) ? data.plannerItems : [];
+  const remoteSchedule = Array.isArray(data?.classSchedule) ? data.classSchedule : [];
 
   const localFoldersNow = await db.folders.toArray();
-  const folderByName = new Map(localFoldersNow.map(f => [f.name.toLowerCase(), f]));
+  // Only ordinary folders may be matched by name: a remote "Exams" folder must never be merged
+  // into a local locked / vault folder that happens to share its name.
+  const publicFoldersNow = localFoldersNow.filter(f => !isPrivateFolder(f));
+  const privateFolderIds = new Set(localFoldersNow.filter(isPrivateFolder).map(f => f.id));
+  const folderByName = new Map(publicFoldersNow.map(f => [String(f.name || '').toLowerCase(), f]));
   const remoteFolderIdToLocalId = new Map();
 
   for (const rf of remoteFolders) {
@@ -260,9 +292,11 @@ export async function runLanWifiSync(serverUrl) {
 
   const localNotesNow = await db.notes.toArray();
   const noteByKey = new Map(
-    localNotesNow.map(n => [`${n.folderId}::${String(n.title || '').trim().toLowerCase()}`, n])
+    localNotesNow
+      .filter(n => !privateFolderIds.has(n.folderId))
+      .map(n => [`${n.folderId}::${String(n.title || '').trim().toLowerCase()}`, n])
   );
-  const fallbackFolder = localFoldersNow.find(f => f.name === 'General') || localFoldersNow[0];
+  const fallbackFolder = publicFoldersNow.find(f => f.name === 'General') || publicFoldersNow[0];
 
   let mergedNotes = 0;
   for (const rn of remoteNotes) {
@@ -287,7 +321,8 @@ export async function runLanWifiSync(serverUrl) {
       mergedNotes += 1;
     } else if ((rn.updatedAt || 0) > (existing.updatedAt || 0)) {
       await db.notes.update(existing.id, {
-        body: rn.body || existing.body,
+        // `??`-style check: an intentionally cleared note ("") must sync, only a missing body falls back.
+        body: typeof rn.body === 'string' ? rn.body : existing.body,
         flashcards: rn.flashcards || existing.flashcards,
         quiz: rn.quiz || existing.quiz,
         updatedAt: rn.updatedAt,
@@ -312,10 +347,24 @@ export async function runLanWifiSync(serverUrl) {
     }
   }
 
+  // Merge class schedule rows (same key the server uses) so other devices' timetables arrive too
+  const scheduleKey = c => `${c.dayOfWeek}::${c.startTime}::${c.subject}`;
+  const localScheduleNow = await db.classSchedule.toArray().catch(() => []);
+  const scheduleKeys = new Set(localScheduleNow.map(scheduleKey));
+  let mergedSchedule = 0;
+  for (const rc of remoteSchedule) {
+    if (!rc || scheduleKeys.has(scheduleKey(rc))) continue;
+    const { id: _omit, ...rest } = rc;
+    await db.classSchedule.add(rest);
+    scheduleKeys.add(scheduleKey(rc));
+    mergedSchedule += 1;
+  }
+
   return {
     pushedNotes: safePayload.notes.length,
     mergedNotes,
     mergedPlanner,
+    mergedSchedule,
     syncedAt: data?.updatedAt || Date.now(),
   };
 }

@@ -502,6 +502,26 @@ function isFolderVisibleInMode(folder, vaultMode) {
   return false;
 }
 
+/**
+ * Which vault session a folder's notes belong to: 'decoy', 'real', or null for ordinary folders.
+ * Stamped onto notes when they are trashed so the Trash screen can keep vault notes isolated
+ * even after their folder row has been deleted.
+ */
+function vaultOriginOfFolder(folder) {
+  if (!folder) return null;
+  if (folder.isDecoyVault) return 'decoy';
+  if (folder.locked || folder.isSystemVault || folder.mode === 'vault') return 'real';
+  return null;
+}
+
+/** A trashed note is only visible to the vault session (locked / decoy / real) that owns it. */
+function isTrashedNoteVisibleInMode(note, vaultMode, hiddenFolderIds) {
+  if (hiddenFolderIds.has(note.folderId)) return false;
+  if (note.vaultOrigin === 'real') return vaultMode === 'real';
+  if (note.vaultOrigin === 'decoy') return vaultMode === 'decoy';
+  return true;
+}
+
 /** All folders with note counts (trashed notes excluded; locked folders isolated by vault mode). */
 export async function getFoldersWithCounts({ includeLocked = false } = {}) {
   const folders = await db.folders.toArray();
@@ -750,6 +770,7 @@ export async function deleteFolder(id, { permanent = false } = {}) {
     throw new Error('Passwords & Keys is a permanent vault folder and cannot be deleted.');
   }
   const now = Date.now();
+  const vaultOrigin = vaultOriginOfFolder(folder);
   await db.transaction('rw', db.folders, db.notes, db.examCache, db.attachments, async () => {
     const folderNotes = await db.notes.where('folderId').equals(id).toArray();
     if (permanent) {
@@ -760,7 +781,12 @@ export async function deleteFolder(id, { permanent = false } = {}) {
     } else {
       for (const n of folderNotes) {
         if (!n.trashed) {
-          await db.notes.update(n.id, { trashed: true, trashedAt: now, pinned: false });
+          await db.notes.update(n.id, {
+            trashed: true,
+            trashedAt: now,
+            pinned: false,
+            ...(vaultOrigin ? { vaultOrigin } : {}),
+          });
         }
       }
     }
@@ -1068,11 +1094,23 @@ export async function deleteFileAttachment(fileId) {
 // ---------- Trash (Recently Deleted) ----------
 
 export async function deleteNote(id) {
-  await db.notes.update(id, { trashed: true, trashedAt: Date.now(), pinned: false });
+  const note = await db.notes.get(id);
+  const folder = typeof note?.folderId === 'number' ? await db.folders.get(note.folderId) : null;
+  const vaultOrigin = vaultOriginOfFolder(folder);
+  await db.notes.update(id, {
+    trashed: true,
+    trashedAt: Date.now(),
+    pinned: false,
+    ...(vaultOrigin ? { vaultOrigin } : {}),
+  });
   invalidateNoteIndexCache();
 }
 
-/** Restore a note; if its original folder was deleted, reassign to General / first folder. */
+/**
+ * Restore a note; if its original folder was deleted, reassign to General / first folder.
+ * Vault notes never fall back to a public folder: they go back into their own vault
+ * (Passwords & Keys for the real vault, the decoy folder for the decoy vault).
+ */
 export async function restoreNote(id) {
   const note = await db.notes.get(id);
   if (!note) return;
@@ -1080,10 +1118,29 @@ export async function restoreNote(id) {
   const folderExists = typeof folderId === 'number' && (await db.folders.get(folderId));
   if (!folderExists) {
     await ensureSeeded();
-    const general = (await db.folders.where('name').equals('General').first()) || (await db.folders.orderBy('id').first());
-    folderId = general?.id;
+    let target = null;
+    if (note.vaultOrigin === 'decoy') {
+      await ensureDecoyVaultSeeded();
+      target = (await db.folders.toArray()).find(f => f.isDecoyVault);
+    } else if (note.vaultOrigin === 'real') {
+      target = (await db.folders.toArray()).find(f => f.isSystemVault);
+    }
+    if (note.vaultOrigin && !target) {
+      throw new Error('Could not find a private vault folder to restore this note into.');
+    }
+    if (!target) {
+      target =
+        (await db.folders.where('name').equals('General').first()) ||
+        (await db.folders.orderBy('id').first());
+    }
+    folderId = target?.id;
   }
-  await db.notes.update(id, { trashed: false, trashedAt: null, folderId });
+  await db.notes.update(id, {
+    trashed: false,
+    trashedAt: null,
+    folderId,
+    ...(note.vaultOrigin ? { vaultOrigin: null } : {}),
+  });
   invalidateNoteIndexCache();
 }
 
@@ -1095,22 +1152,34 @@ export async function purgeNote(id) {
   invalidateNoteIndexCache();
 }
 
+/** Trashed notes the current vault session is allowed to see (hides locked / decoy / real vault notes). */
+async function getVisibleTrashedNotes() {
+  const [items, hiddenIds] = await Promise.all([
+    db.notes.filter(n => n.trashed).toArray(),
+    getHiddenLockedFolderIds(),
+  ]);
+  const mode = getVaultSessionMode();
+  return items.filter(n => isTrashedNoteVisibleInMode(n, mode, hiddenIds));
+}
+
 export async function getTrash() {
-  const items = await db.notes.filter(n => n.trashed).toArray();
+  const items = await getVisibleTrashedNotes();
   return items.sort((a, b) => (b.trashedAt || 0) - (a.trashedAt || 0));
 }
 
 export async function getTrashCount() {
-  return db.notes.filter(n => n.trashed).count();
+  return (await getVisibleTrashedNotes()).length;
 }
 
+/** Empties only the trash the current vault session can see, so hidden vault notes are never touched. */
 export async function emptyTrash() {
-  const trashed = await db.notes.filter(n => n.trashed).toArray();
+  const trashed = await getVisibleTrashedNotes();
+  const ids = trashed.map(n => n.id);
   await db.transaction('rw', db.notes, db.attachments, async () => {
-    for (const n of trashed) {
-      await db.attachments.where('noteId').equals(n.id).delete();
+    for (const noteId of ids) {
+      await db.attachments.where('noteId').equals(noteId).delete();
     }
-    await db.notes.filter(n => n.trashed).delete();
+    await db.notes.bulkDelete(ids);
   });
   invalidateNoteIndexCache();
 }

@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /**
  * Automated HNU Campus RSS Watcher (runs in GitHub Actions every 30 min or manually).
  * Reads RSS.app / FetchRSS XML feeds configured in `campus-feeds.json` or `CAMPUS_RSS_URLS`,
@@ -11,6 +10,9 @@ import { pathToFileURL } from 'node:url';
 const ROOT_DIR = process.cwd();
 const FEEDS_FILE = path.join(ROOT_DIR, 'campus-feeds.json');
 const ALERTS_FILE = path.join(ROOT_DIR, 'campus-alerts.json');
+
+// A post is retried on later runs (every ~30 min) if the AI call fails, up to this many attempts.
+const MAX_CLASSIFY_ATTEMPTS = 6;
 
 const ADVISORY_KEYWORD_RE =
   /\b(?:no\s+class(?:es)?|suspend(?:ed|ing)?|suspension|memorandum|memo|advisory|online\s+(?:class|modality|learning)|asynchronous|async|typhoon|weather|storm|signal\s+#?\d|earthquake|holiday|shift(?:ed|ing)?\s+to\s+online|modular|classes|campus|cancellation|cancelled|walay\s+klase)\b/i;
@@ -196,6 +198,17 @@ function loadConfiguredFeeds() {
   return feeds;
 }
 
+function sanitizeRetryCounts(raw) {
+  const out = {};
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    for (const [id, n] of Object.entries(raw)) {
+      const count = Math.floor(Number(n));
+      if (id && Number.isFinite(count) && count > 0) out[id] = count;
+    }
+  }
+  return out;
+}
+
 function parseJsonSafe(raw) {
   const s = String(raw || '').trim();
   const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(s);
@@ -304,7 +317,7 @@ async function main() {
     return;
   }
 
-  let currentData = { version: 1, school: 'HNU', updatedAt: new Date().toISOString(), alerts: [], processedFeedIds: [] };
+  let currentData = { version: 1, school: 'HNU', updatedAt: new Date().toISOString(), alerts: [], processedFeedIds: [], retryCounts: {} };
   if (fs.existsSync(ALERTS_FILE)) {
     try {
       const parsed = JSON.parse(fs.readFileSync(ALERTS_FILE, 'utf8'));
@@ -313,6 +326,7 @@ async function main() {
         ...parsed,
         alerts: Array.isArray(parsed?.alerts) ? parsed.alerts : [],
         processedFeedIds: Array.isArray(parsed?.processedFeedIds) ? parsed.processedFeedIds : [],
+        retryCounts: sanitizeRetryCounts(parsed?.retryCounts),
       };
     } catch {
       // keep default
@@ -320,6 +334,8 @@ async function main() {
   }
 
   const processedSet = new Set(currentData.processedFeedIds);
+  const retryCounts = { ...currentData.retryCounts };
+  const retryBefore = JSON.stringify(currentData.retryCounts);
   const newlyFoundAlerts = [];
   const todayStr = new Date().toISOString().slice(0, 10);
   let inspectedCount = 0;
@@ -339,12 +355,19 @@ async function main() {
 
       for (const item of items) {
         if (processedSet.has(item.id)) continue;
-        processedSet.add(item.id);
-        if (!shouldInspectPost(item)) continue;
+        if (!shouldInspectPost(item)) {
+          // Too old or not advisory-like: nothing to classify, so it never needs a retry.
+          processedSet.add(item.id);
+          delete retryCounts[item.id];
+          continue;
+        }
 
         inspectedCount += 1;
         try {
           const verdict = await classifyPostWithAI(item, todayStr);
+          // Only mark the post as processed once the AI actually answered, so an outage retries next run.
+          processedSet.add(item.id);
+          delete retryCounts[item.id];
           if (verdict?.isCampusAdvisory && verdict?.alert) {
             const a = verdict.alert;
             const date = /^\d{4}-\d{2}-\d{2}$/.test(String(a.date || '')) ? a.date : todayStr;
@@ -367,7 +390,18 @@ async function main() {
             });
           }
         } catch (err) {
-          console.warn(`AI classification skipped for ${item.id}:`, err.message);
+          const attempts = (Number(retryCounts[item.id]) || 0) + 1;
+          if (attempts >= MAX_CLASSIFY_ATTEMPTS) {
+            processedSet.add(item.id);
+            delete retryCounts[item.id];
+            console.warn(`AI classification failed ${attempts}x for ${item.id}, giving up:`, err.message);
+          } else {
+            retryCounts[item.id] = attempts;
+            console.warn(
+              `AI classification failed for ${item.id} (attempt ${attempts}/${MAX_CLASSIFY_ATTEMPTS}), will retry next run:`,
+              err.message
+            );
+          }
         }
       }
     } catch (err) {
@@ -377,8 +411,18 @@ async function main() {
 
   const nextProcessed = [...processedSet].slice(-250);
   const nextAlerts = mergeWatcherAlerts(currentData.alerts, newlyFoundAlerts);
+
+  // Drop retry entries that finished, and keep the pending list small.
+  for (const id of Object.keys(retryCounts)) {
+    if (processedSet.has(id)) delete retryCounts[id];
+  }
+  const retryIds = Object.keys(retryCounts);
+  for (const id of retryIds.slice(0, Math.max(0, retryIds.length - 50))) delete retryCounts[id];
+  const retryChanged = JSON.stringify(retryCounts) !== retryBefore;
+
   const changed =
     newlyFoundAlerts.length > 0 ||
+    retryChanged ||
     nextProcessed.length !== currentData.processedFeedIds.length ||
     nextAlerts.length !== currentData.alerts.length;
 
@@ -393,6 +437,7 @@ async function main() {
     updatedAt: new Date().toISOString(),
     alerts: nextAlerts,
     processedFeedIds: nextProcessed,
+    ...(Object.keys(retryCounts).length > 0 ? { retryCounts } : {}),
   };
   fs.writeFileSync(ALERTS_FILE, `${JSON.stringify(outPayload, null, 2)}\n`, 'utf8');
   console.log(`Updated campus-alerts.json: +${newlyFoundAlerts.length} advisory(ies), ${nextAlerts.length} total.`);

@@ -366,6 +366,42 @@ export default function NoteEditor({
     };
   }, [mode, title, body, subject, note.id, onNoteChanged]);
 
+  // Flush unsaved edits when the app is backgrounded / the page is hidden, and when the editor
+  // unmounts (hardware Back button, vault auto-lock, navigation). All of those cancel the 700ms
+  // debounce timer above, so without this the last moments of typing were silently dropped.
+  const pendingSaveRef = useRef(null);
+  pendingSaveRef.current = { mode, title, body, subject, noteId: note.id };
+  useEffect(() => {
+    const flushPendingSave = () => {
+      const cur = pendingSaveRef.current;
+      if (!cur || cur.mode !== 'edit') return;
+      const saved = savedRef.current;
+      if (cur.title === saved.title && cur.body === saved.body && cur.subject === saved.subject) return;
+      if (autoSaveTimer.current) {
+        clearTimeout(autoSaveTimer.current);
+        autoSaveTimer.current = null;
+      }
+      const { remappedBlocks } = diffAndRemapBlocks(blocksRef.current, saved.body, cur.body);
+      savedRef.current = { title: cur.title, body: cur.body, subject: cur.subject };
+      updateNote(cur.noteId, {
+        title: cur.title,
+        body: cur.body,
+        subject: cur.subject,
+        blocks: remappedBlocks,
+      }).catch(() => {});
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') flushPendingSave();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', flushPendingSave);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', flushPendingSave);
+      flushPendingSave();
+    };
+  }, []);
+
   // Refresh cross-folder [[Wiki-Link]] backlinks only in Read Mode (debounced, lightweight index)
   useEffect(() => {
     if (!title?.trim() || isZeroAi || mode !== 'read') {
