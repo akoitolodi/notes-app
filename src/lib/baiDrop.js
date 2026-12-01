@@ -262,9 +262,13 @@ export function filterSafeSyncPayload({ folders = [], notes = [], plannerItems =
       .map(f => f.id)
   );
   const safeFolders = folders.filter(f => !blockedFolderIds.has(f.id));
-  const safeNotes = notes.filter(
-    n => !n.trashed && n.mode !== 'vault' && !blockedFolderIds.has(n.folderId)
-  );
+  const folderNameById = new Map(safeFolders.map(f => [f.id, f.name]));
+  const safeNotes = notes
+    .filter(n => !n.trashed && n.mode !== 'vault' && !blockedFolderIds.has(n.folderId))
+    .map(n => ({
+      ...n,
+      folderName: n.folderName || folderNameById.get(n.folderId) || n.subject || 'General',
+    }));
   return {
     folders: safeFolders,
     notes: safeNotes,
@@ -293,6 +297,7 @@ export async function runLanWifiSync(serverUrl, pairingCode, { detectConflicts =
     db.classSchedule.toArray().catch(() => []),
   ]);
 
+  const lastSyncedAt = getLastLanSyncAt();
   const safePayload = filterSafeSyncPayload({ folders, notes, plannerItems, classSchedule });
 
   const res = await fetch(`${base}/api/lan-sync`, {
@@ -301,7 +306,11 @@ export async function runLanWifiSync(serverUrl, pairingCode, { detectConflicts =
       'Content-Type': 'application/json',
       ...(token ? { 'X-BaiDrop-Token': token } : {}),
     },
-    body: JSON.stringify(safePayload),
+    body: JSON.stringify({
+      ...safePayload,
+      lastSyncedAt,
+      detectConflicts: Boolean(detectConflicts),
+    }),
   });
   const data = await res.json().catch(() => null);
   if (!res.ok) {
@@ -343,13 +352,15 @@ export async function runLanWifiSync(serverUrl, pairingCode, { detectConflicts =
   );
   const fallbackFolder = publicFoldersNow.find(f => f.name === 'General') || publicFoldersNow[0];
 
-  const lastSyncedAt = getLastLanSyncAt();
   const folderNameById = new Map(publicFoldersNow.map(f => [f.id, f.name]));
   const conflicts = [];
   let mergedNotes = 0;
   for (const rn of remoteNotes) {
     if (rn.mode === 'vault' || rn.trashed) continue;
-    const localFid = remoteFolderIdToLocalId.get(rn.folderId) || fallbackFolder?.id;
+    const localFid =
+      remoteFolderIdToLocalId.get(rn.folderId) ||
+      folderByName.get(String(rn.folderName || '').trim().toLowerCase())?.id ||
+      fallbackFolder?.id;
     const key = `${localFid}::${String(rn.title || '').trim().toLowerCase()}`;
     const existing = noteByKey.get(key);
     if (!existing) {

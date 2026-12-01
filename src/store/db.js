@@ -11,7 +11,17 @@
  */
 import Dexie from 'dexie';
 import { isCardDue, isCardMastered, normalizeCardState } from '../lib/spacedRepetition.js';
-import { isVaultUnlocked, getVaultSessionMode, hasVaultCryptoKey, isEncryptedVaultText, encryptVaultText, decryptVaultText } from '../lib/vault.js';
+import {
+  isVaultUnlocked,
+  getVaultSessionMode,
+  hasVaultCryptoKey,
+  isEncryptedVaultText,
+  encryptVaultText,
+  decryptVaultText,
+  getVaultConfig,
+  hasVaultPin,
+  restoreVaultConfig,
+} from '../lib/vault.js';
 export { diffLines, diffAndRemapBlocks } from '../../shared/lineDiff.js';
 
 export const db = new Dexie('ai-class-notes');
@@ -956,7 +966,21 @@ export async function togglePin(id) {
 }
 
 export async function moveNote(id, folderId) {
-  await db.notes.update(id, { folderId, updatedAt: Date.now() });
+  const note = await db.notes.get(id);
+  if (!note) return;
+  const targetFolder = typeof folderId === 'number' ? await db.folders.get(folderId) : null;
+  let nextBody = note.body;
+  if (isRealVaultFolder(targetFolder)) {
+    if (typeof nextBody === 'string' && nextBody && !isEncryptedVaultText(nextBody) && hasVaultCryptoKey()) {
+      nextBody = await encryptVaultText(nextBody);
+    }
+  } else if (isEncryptedVaultText(nextBody)) {
+    if (!hasVaultCryptoKey()) {
+      throw new Error('Unlock your Hidden Vault before moving an encrypted note out.');
+    }
+    nextBody = await decryptVaultText(nextBody);
+  }
+  await db.notes.update(id, { folderId, body: nextBody, updatedAt: Date.now() });
   invalidateNoteIndexCache();
 }
 
@@ -1025,7 +1049,7 @@ export async function duplicateNote(id) {
   }
 
   invalidateNoteIndexCache();
-  return db.notes.get(newId);
+  return getNote(newId);
 }
 
 // ---------- Attachments (Dexie v4 Blob storage) ----------
@@ -1273,6 +1297,8 @@ export async function exportBackup() {
     notes.push({ ...n, images: resolvedImages });
   }
 
+  const vaultPin = getVaultConfig();
+
   return {
     app: 'ai-class-notes',
     schemaVersion: 9,
@@ -1282,6 +1308,7 @@ export async function exportBackup() {
     examCache,
     customTemplates,
     syllabi,
+    ...(vaultPin ? { vaultPin } : {}),
   };
 }
 
@@ -1350,7 +1377,14 @@ export async function importBackup(payload, { mode = 'merge' } = {}) {
       if (mode === 'merge' && byName.has(key)) {
         folderIdMap.set(f.id, byName.get(key));
       } else {
-        const newId = await db.folders.add({ name, createdAt: f.createdAt || Date.now() });
+        const newId = await db.folders.add({
+          name,
+          mode: f.mode || 'study',
+          locked: Boolean(f.locked),
+          isSystemVault: Boolean(f.isSystemVault),
+          ...(f.isDecoyVault ? { isDecoyVault: true } : {}),
+          createdAt: f.createdAt || Date.now(),
+        });
         folderIdMap.set(f.id, newId);
         byName.set(key, newId);
         foldersAdded += 1;
@@ -1385,6 +1419,10 @@ export async function importBackup(payload, { mode = 'merge' } = {}) {
       notesAdded += 1;
     }
   });
+
+  if (payload.vaultPin && (mode === 'replace' || !hasVaultPin())) {
+    restoreVaultConfig(payload.vaultPin);
+  }
 
   await ensureSeeded();
   invalidateNoteIndexCache();

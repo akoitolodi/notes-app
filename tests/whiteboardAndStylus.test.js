@@ -3,6 +3,7 @@ import {
   normalizeWhiteboardMathOutput,
   computeStrokesBounds,
   shouldAcceptPointerEvent,
+  computeTwoFingerMidY,
 } from '../src/lib/whiteboardOcr';
 
 describe('Whiteboard KaTeX OCR & Stylus Palm Rejection (Phase 3, Feature #9A + #9B)', () => {
@@ -40,5 +41,15 @@ describe('Whiteboard KaTeX OCR & Stylus Palm Rejection (Phase 3, Feature #9A + #
     expect(shouldAcceptPointerEvent({ pointerType: 'pen' }, true)).toBe(true);
     expect(shouldAcceptPointerEvent({ pointerType: 'mouse' }, true)).toBe(true);
     expect(shouldAcceptPointerEvent({ pointerType: 'touch' }, false)).toBe(true);
+  });
+
+  it('computes two-finger vertical midpoint for touch scrolling in Annotate mode', () => {
+    expect(computeTwoFingerMidY(new Map())).toBeNull();
+    expect(computeTwoFingerMidY(new Map([[1, { clientX: 10, clientY: 100 }]]))).toBeNull();
+    const map = new Map([
+      [1, { clientX: 10, clientY: 100 }],
+      [2, { clientX: 50, clientY: 180 }],
+    ]);
+    expect(computeTwoFingerMidY(map)).toBe(140);
   });
 });

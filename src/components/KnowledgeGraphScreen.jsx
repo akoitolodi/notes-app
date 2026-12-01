@@ -34,12 +34,18 @@ export default function KnowledgeGraphScreen({ onBack, onOpenNote }) {
     Promise.all([
       db.notes.toArray().catch(() => []),
       db.folders.toArray().catch(() => []),
-      getHiddenLockedFolderIds().catch(() => new Set()),
+      getHiddenLockedFolderIds({ forceAll: true }).catch(() => new Set()),
     ]).then(([nList, fList, hIds]) => {
       if (!alive) return;
+      const blocked = new Set(hIds);
+      for (const f of fList) {
+        if (f && (f.locked || f.isSystemVault || f.isDecoyVault || f.mode === 'vault')) {
+          blocked.add(f.id);
+        }
+      }
       setNotes(nList);
-      setFolders(fList.filter(f => f && !f.locked && !f.isSystemVault && !f.isDecoyVault && f.mode !== 'vault'));
-      setHiddenIds(hIds);
+      setFolders(fList.filter(f => f && !blocked.has(f.id)));
+      setHiddenIds(blocked);
       setLoading(false);
     });
     return () => {

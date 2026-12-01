@@ -5,6 +5,8 @@ import {
   resolveLanSyncToken,
   tokenMatches,
   sweepRateMap,
+  isBlockedPrivateHost,
+  mergeLanBundles,
 } from '../lib/lanAuth.js';
 
 describe('LAN sync pairing code', () => {
@@ -64,5 +66,65 @@ describe('sweepRateMap', () => {
     expect(sweepRateMap(map, now, 10)).toBe(10);
     expect(map.has('ip-99')).toBe(true);
     expect(map.has('ip-0')).toBe(false);
+  });
+});
+
+describe('isBlockedPrivateHost', () => {
+  it('blocks loopback, private IPv4, and private/link-local/ULA IPv6 hosts', () => {
+    for (const host of [
+      'localhost',
+      'sub.localhost',
+      '127.0.0.1',
+      '10.0.0.1',
+      '192.168.1.5',
+      '169.254.169.254',
+      '172.16.0.1',
+      '[::1]',
+      '[fc00::1]',
+      '[fd12:3456::1]',
+      '[fe80::1]',
+      '[::ffff:127.0.0.1]',
+    ]) {
+      expect(isBlockedPrivateHost(host)).toBe(true);
+    }
+  });
+
+  it('allows public domains starting with fc or fd (e.g. fda.gov, fdroid.org, fca.org.uk)', () => {
+    for (const host of ['fda.gov', 'fdroid.org', 'fca.org.uk', 'developer.mozilla.org', 'example.com']) {
+      expect(isBlockedPrivateHost(host)).toBe(false);
+    }
+  });
+});
+
+describe('mergeLanBundles', () => {
+  it('preserves existing server note on two-sided conflict when detectConflicts is true, even if incoming is newer', () => {
+    const existing = {
+      folders: [{ id: 1, name: 'General', mode: 'study', locked: false }],
+      notes: [{ id: 10, folderId: 1, folderName: 'General', title: 'Lecture 1', body: 'PC edit', updatedAt: 110 }],
+    };
+    const incoming = {
+      lastSyncedAt: 100,
+      detectConflicts: true,
+      folders: [{ id: 2, name: 'General', mode: 'study', locked: false }],
+      notes: [{ id: 20, folderId: 2, folderName: 'General', title: 'Lecture 1', body: 'Phone edit', updatedAt: 120 }],
+    };
+
+    const merged = mergeLanBundles(existing, incoming, 200);
+    expect(merged.notes).toHaveLength(1);
+    expect(merged.notes[0].body).toBe('PC edit');
+
+    // Push-back after user resolves conflict (detectConflicts: false) updates the server
+    const resolved = mergeLanBundles(
+      merged,
+      {
+        lastSyncedAt: 100,
+        detectConflicts: false,
+        folders: incoming.folders,
+        notes: [{ id: 20, folderId: 2, folderName: 'General', title: 'Lecture 1', body: 'Merged edit', updatedAt: 125 }],
+      },
+      250
+    );
+    expect(resolved.notes).toHaveLength(1);
+    expect(resolved.notes[0].body).toBe('Merged edit');
   });
 });

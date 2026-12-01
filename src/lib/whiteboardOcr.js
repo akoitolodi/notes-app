@@ -36,6 +36,19 @@ export function shouldAcceptPointerEvent(e, stylusOnly = false) {
   return pt !== 'touch';
 }
 
+/**
+ * Compute the vertical midpoint across the first two active touch pointers for two-finger scrolling.
+ * Returns null if fewer than two pointers are active.
+ */
+export function computeTwoFingerMidY(pointerMap) {
+  if (!pointerMap || pointerMap.size < 2) return null;
+  const iter = pointerMap.values();
+  const p1 = iter.next().value;
+  const p2 = iter.next().value;
+  if (!p1 || !p2 || !Number.isFinite(p1.clientY) || !Number.isFinite(p2.clientY)) return null;
+  return (p1.clientY + p2.clientY) / 2;
+}
+
 /** Normalize vision-model LaTeX delimiters and strip stray outer markdown code fences. */
 export function normalizeWhiteboardMathOutput(raw = '') {
   let s = String(raw || '').trim();

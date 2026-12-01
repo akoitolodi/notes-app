@@ -14,7 +14,7 @@
  */
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { isDarkTheme } from '../theme';
-import { shouldAcceptPointerEvent } from '../lib/whiteboardOcr';
+import { shouldAcceptPointerEvent, computeTwoFingerMidY } from '../lib/whiteboardOcr';
 
 export const PEN_PALETTE = [
   '#14151a',
@@ -290,6 +290,7 @@ export default function StrokeLayer({
   const currentRef = useRef(null);
   const pointerDownRef = useRef(false);
   const scrollModeRef = useRef(null);
+  const activeTouchesRef = useRef(new Map());
   const moveRafRef = useRef(0);
 
   const [bounds, setBounds] = useState({ top: 0, left: 0, width: 0, height: 0 });
@@ -441,35 +442,27 @@ export default function StrokeLayer({
     return { clientX: src.clientX, clientY: src.clientY };
   };
 
-  const handleTwoFingerStart = e => {
-    const t1 = e.touches[0];
-    const t2 = e.touches[1];
-    const container = scrollElRef.current;
-    if (!container) return;
-    scrollModeRef.current = {
-      startMidY: (t1.clientY + t2.clientY) / 2,
-      startScrollTop: container.scrollTop,
-    };
-    pointerDownRef.current = false;
-    if (currentRef.current) {
-      currentRef.current = null;
-      redraw();
-    }
-  };
-
-  const handleTwoFingerMove = e => {
-    const sm = scrollModeRef.current;
-    if (!sm) return;
-    const t1 = e.touches[0];
-    const t2 = e.touches[1];
-    const container = scrollElRef.current;
-    if (container) {
-      container.scrollTop = sm.startScrollTop - ((t1.clientY + t2.clientY) / 2 - sm.startMidY);
-    }
-  };
-
   const handlePointerDown = e => {
     if (!editable) return;
+    if (e.pointerType === 'touch') {
+      activeTouchesRef.current.set(e.pointerId, { clientX: e.clientX, clientY: e.clientY });
+      if (activeTouchesRef.current.size >= 2) {
+        const midY = computeTwoFingerMidY(activeTouchesRef.current);
+        const container = scrollElRef.current;
+        pointerDownRef.current = false;
+        if (currentRef.current) {
+          currentRef.current = null;
+          redraw();
+        }
+        if (container && midY !== null) {
+          scrollModeRef.current = {
+            startMidY: midY,
+            startScrollTop: container.scrollTop,
+          };
+        }
+        return;
+      }
+    }
     if (!shouldAcceptPointerEvent(e, stylusOnly)) return;
     try {
       e.currentTarget?.setPointerCapture?.(e.pointerId);
@@ -480,7 +473,19 @@ export default function StrokeLayer({
   };
 
   const handlePointerMove = e => {
-    if (!editable || !pointerDownRef.current) return;
+    if (!editable) return;
+    if (e.pointerType === 'touch' && activeTouchesRef.current.has(e.pointerId)) {
+      activeTouchesRef.current.set(e.pointerId, { clientX: e.clientX, clientY: e.clientY });
+      if (scrollModeRef.current && activeTouchesRef.current.size >= 2) {
+        const midY = computeTwoFingerMidY(activeTouchesRef.current);
+        const container = scrollElRef.current;
+        if (container && midY !== null) {
+          container.scrollTop = scrollModeRef.current.startScrollTop - (midY - scrollModeRef.current.startMidY);
+        }
+        return;
+      }
+    }
+    if (!pointerDownRef.current) return;
     if (!shouldAcceptPointerEvent(e, stylusOnly)) return;
     const samples =
       typeof e.nativeEvent?.getCoalescedEvents === 'function'
@@ -496,6 +501,15 @@ export default function StrokeLayer({
   };
 
   const handlePointerUp = e => {
+    if (e.pointerType === 'touch') {
+      activeTouchesRef.current.delete(e.pointerId);
+      if (scrollModeRef.current) {
+        if (activeTouchesRef.current.size < 2) {
+          scrollModeRef.current = null;
+        }
+        return;
+      }
+    }
     if (!editable) return;
     if (!shouldAcceptPointerEvent(e, stylusOnly)) return;
     handleEnd(e);
@@ -503,10 +517,6 @@ export default function StrokeLayer({
 
   const handleStart = e => {
     if (!editable) return;
-    if (e.touches && e.touches.length >= 2) {
-      handleTwoFingerStart(e);
-      return;
-    }
     if (scrollModeRef.current) return;
     e.preventDefault();
 
@@ -543,10 +553,6 @@ export default function StrokeLayer({
 
   const handleMove = e => {
     if (!editable) return;
-    if (e.touches && e.touches.length >= 2) {
-      handleTwoFingerMove(e);
-      return;
-    }
     if (scrollModeRef.current || !pointerDownRef.current) return;
     e.preventDefault();
 
@@ -574,7 +580,6 @@ export default function StrokeLayer({
 
   const handleEnd = e => {
     if (!editable) return;
-    if (e.touches && e.touches.length >= 1) return;
     scrollModeRef.current = null;
     pointerDownRef.current = false;
     if (moveRafRef.current) {

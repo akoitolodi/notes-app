@@ -1,3 +1,22 @@
+## What's New in Notes by Bai v4.0.1
+
+### Fixes & Hardening (v4.0.1)
+- **Vault Move & Backup Crypto Integrity**: Moving notes into or out of Hidden Vault folders now automatically encrypts/decrypts at rest, `exportBackup` / `importBackup` preserves wrapped vault keys (`vaultPin`) and folder lock flags so encrypted notes stay recoverable with your PIN after a restore, and `duplicateNote` returns decrypted text when unlocked.
+- **Knowledge Graph Vault Isolation**: Locked and system vault folders (`Passwords & Keys`) are now strictly excluded from the `[[Wiki-Link]]` Knowledge Graph even while the vault is unlocked.
+- **Two-Sided LAN Sync Conflict Detection & Push-Back**: `POST /api/lan-sync` now preserves two-sided edits when `detectConflicts` is active so newer offline edits never silently overwrite the other device, and resolving conflicts automatically pushes the merged result back to the PC server.
+- **Annotate Mode Two-Finger Touch Scrolling**: Restored two-finger vertical scrolling in `StrokeLayer` on phones and tablets when using Pointer Events (including with Stylus Palm Rejection enabled).
+- **Web Clipper SSRF Host Check**: Fixed hostname filtering to properly block bracketed IPv6 private/ULA/link-local addresses without falsely blocking public domains starting with `fc` or `fd` (like `fda.gov` or `fdroid.org`).
+
+### v4.0.0 Highlights
+- **AES-256-GCM Hidden Vault Encryption**: Zero-knowledge at-rest encryption for vault note bodies with PIN-wrapped DEK.
+- **Terminal QR Wi-Fi Pairing & Sync Conflict Resolver**: 1-tap `BAILAN1:` QR code pairing from `server.js` plus side-by-side line-diff conflict resolution.
+- **Weak Spots Mistake Deck & 1-Page Cram Sheet PDF**: Automatic SM-2 drill deck from missed exam questions and offline 2-column printable cram sheets.
+- **Wiki-Link Knowledge Graph, Web Clipper, Whiteboard KaTeX OCR, Stylus Palm Rejection, Lecture Timestamps & Tablet Split Layout**.
+
+> **Update Note**: Install `Notes-by-Bai.apk` directly over your current version (do not uninstall).
+
+---
+
 ## What's New in Notes by Bai v2.7.1
 
 ### 1. High-Res Small-Text School Calendar & GEC Photo Reader

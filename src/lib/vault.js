@@ -373,6 +373,18 @@ export function clearVaultPin() {
   lockVault();
 }
 
+/** Restore a saved PIN/wrappedDek config from a backup and lock until the user unlocks with their PIN. */
+export function restoreVaultConfig(cfg) {
+  if (!cfg || typeof cfg.hash !== 'string' || typeof cfg.salt !== 'string') {
+    return false;
+  }
+  if (typeof localStorage !== 'undefined') {
+    localStorage.setItem(VAULT_PIN_KEY, JSON.stringify(cfg));
+  }
+  lockVault();
+  return true;
+}
+
 // ---------- Stealth Decoy / Dummy Vault Helpers ----------
 
 export function getDecoyConfig() {

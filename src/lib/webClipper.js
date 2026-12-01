@@ -112,7 +112,7 @@ export async function clipWebUrl(url, { signal } = {}) {
       url: clean,
       headers: {
         Accept: 'text/html, text/plain, application/xhtml+xml, */*',
-        'User-Agent': 'Notes-by-Bai/3.7',
+        'User-Agent': 'Notes-by-Bai/4.0',
       },
       connectTimeout: 20000,
       readTimeout: 25000,

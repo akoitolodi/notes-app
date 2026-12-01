@@ -2303,9 +2303,21 @@ export default function SettingsScreen({
           <SyncConflictModal
             conflicts={syncConflicts}
             onClose={() => setSyncConflicts([])}
-            onResolvedAll={count => {
+            onResolvedAll={async count => {
               setSyncConflicts([]);
-              toast(`Resolved ${count} sync conflict${count === 1 ? '' : 's'}!`, { type: 'success' });
+              if (lanUrl) {
+                try {
+                  await runLanWifiSync(lanUrl, lanToken, { detectConflicts: false });
+                  toast(`Resolved ${count} sync conflict${count === 1 ? '' : 's'} & synced!`, { type: 'success' });
+                } catch (err) {
+                  toast(`Resolved ${count} conflict${count === 1 ? '' : 's'} locally (re-sync failed: ${err.message})`, {
+                    type: 'info',
+                    duration: 4000,
+                  });
+                }
+              } else {
+                toast(`Resolved ${count} sync conflict${count === 1 ? '' : 's'}!`, { type: 'success' });
+              }
               onDataImported?.();
             }}
           />

@@ -1,5 +1,8 @@
+import 'fake-indexeddb/auto';
 import { describe, it, expect } from 'vitest';
 import { buildKnowledgeGraph } from '../src/lib/wikiLinks';
+import { db, ensureSeeded, createFolder, createNote, getHiddenLockedFolderIds } from '../src/store/db';
+import { unlockVaultSession, lockVault } from '../src/lib/vault';
 
 describe('Interactive [[Wiki-Link]] Knowledge Graph (Phase 2, Feature #6)', () => {
   it('builds nodes, directed edges, hub degrees, orphans, and unresolved links', () => {
@@ -33,5 +36,29 @@ describe('Interactive [[Wiki-Link]] Knowledge Graph (Phase 2, Feature #6)', () =
       expect(Number.isFinite(nd.x)).toBe(true);
       expect(Number.isFinite(nd.y)).toBe(true);
     }
+  });
+
+  it('excludes real vault notes even when the vault is currently unlocked', async () => {
+    await db.folders.clear();
+    await db.notes.clear();
+    await ensureSeeded();
+    unlockVaultSession();
+
+    const general = (await db.folders.toArray()).find(f => f.name === 'General');
+    const sysVault = (await db.folders.toArray()).find(f => f.isSystemVault);
+    const customLocked = await createFolder('Diary', { locked: true, mode: 'vault' });
+
+    await createNote(general.id, 'Public Topic', 'Mentions [[Secret Key]]');
+    await createNote(sysVault.id, 'Secret Key', 'Private token');
+    await createNote(customLocked, 'Diary Entry', 'Links [[Public Topic]]');
+
+    // KnowledgeGraphScreen uses forceAll: true so unlocked vault folders stay hidden
+    const hidden = await getHiddenLockedFolderIds({ forceAll: true });
+    const allFolders = await db.folders.toArray();
+    const allNotes = await db.notes.toArray();
+    const g = buildKnowledgeGraph(allNotes, allFolders, hidden);
+
+    expect(g.nodes.map(n => n.title)).toEqual(['Public Topic']);
+    lockVault();
   });
 });

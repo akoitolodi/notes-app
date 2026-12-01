@@ -21,6 +21,10 @@ import {
   updateNote,
   getNotesInFolder,
   searchNotes,
+  moveNote,
+  duplicateNote,
+  exportBackup,
+  importBackup,
   migratePlaintextVaultNotes,
 } from '../src/store/db';
 
@@ -108,5 +112,56 @@ describe('Hidden Vault AES-256-GCM Encryption (Phase 1, Feature #3)', () => {
     expect(isEncryptedVaultText((await db.notes.get(publicNote.id)).body)).toBe(false);
     const decoyNotes = await db.notes.where('folderId').equals(decoyFolder.id).toArray();
     expect(decoyNotes.every(n => !isEncryptedVaultText(n.body))).toBe(true);
+  });
+
+  it('re-encrypts/decrypts on moveNote across vault boundaries and returns decrypted duplicateNote', async () => {
+    await setupVaultPin('2468');
+    const general = (await db.folders.toArray()).find(f => f.name === 'General');
+    const vaultFid = await createFolder('Secrets', { locked: true, mode: 'vault' });
+
+    const pub = await createNote(general.id, 'Temp Secret', 'Move me to vault');
+    await moveNote(pub.id, vaultFid);
+    expect(isEncryptedVaultText((await db.notes.get(pub.id)).body)).toBe(true);
+    expect((await getNote(pub.id)).body).toBe('Move me to vault');
+
+    const dup = await duplicateNote(pub.id);
+    expect(dup.body).toBe('Move me to vault');
+    expect(isEncryptedVaultText((await db.notes.get(dup.id)).body)).toBe(true);
+
+    // Moving out while locked must fail cleanly rather than leaking ciphertext
+    lockVault();
+    await expect(moveNote(pub.id, general.id)).rejects.toThrow(/Unlock your Hidden Vault/i);
+
+    // Unlocking and moving out decrypts back to plaintext
+    expect(await verifyVaultPin('2468')).toBe(true);
+    await moveNote(pub.id, general.id);
+    expect((await db.notes.get(pub.id)).body).toBe('Move me to vault');
+    expect(isEncryptedVaultText((await db.notes.get(pub.id)).body)).toBe(false);
+  });
+
+  it('exports vaultPin in backups so encrypted vault notes remain decryptable after replace-restore', async () => {
+    await setupVaultPin('7391');
+    const vaultFid = await createFolder('Keys', { locked: true, mode: 'vault' });
+    const secret = await createNote(vaultFid, 'SSH Key', 'ssh-ed25519 AAAA...');
+
+    const backup = await exportBackup();
+    expect(backup.vaultPin?.wrappedDek).toBeTruthy();
+
+    // Simulate clean device wipe
+    memStore.clear();
+    clearVaultPin();
+    lockVault();
+    await db.notes.clear();
+    await db.folders.clear();
+
+    await importBackup(backup, { mode: 'replace' });
+    expect(hasVaultCryptoKey()).toBe(false);
+
+    // Unlocking with the original PIN unwraps the restored DEK and decrypts the note
+    expect(await verifyVaultPin('7391')).toBe(true);
+    const restored = (await db.notes.toArray()).find(n => n.title === 'SSH Key');
+    expect((await getNote(restored.id)).body).toBe('ssh-ed25519 AAAA...');
+    expect(isEncryptedVaultText(restored.body)).toBe(true);
+    expect(restored.id).not.toBe(secret.id); // fresh ID on replace import
   });
 });
