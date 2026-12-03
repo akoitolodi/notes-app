@@ -2,6 +2,8 @@ name: Build & Release Android APK
 
 on:
   push:
+    branches:
+      - 'fix/static-fonts'
     tags:
       - 'v*'
   workflow_dispatch:
